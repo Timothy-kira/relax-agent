@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "name": "relax-agent",
+  "displayName": "Relax Agent",
+  "version": "1.39.12",
+  "description": "Relax Agent: cloud experiments, reusable skills, evidence, and distributed collaboration across Kaggle, Colab, GitHub, and Codex.",
+  "author": "Akira",
+  "icon": "icon.png",
+  "category": "Code",
+  "exampleQueries": [
+    "Sign in to Kaggle with my access token",
+    "Research the ARC Prize 2026 competition",
+    "How much GPU quota do I have left?"
+  ],
+  "apps": [],
+  "mcpServers": [
+    "servers.mcp.json"
+  ],
+  "skills": [
+    "skills/ablation-design/SKILL.md",
+    "skills/approach-decision/SKILL.md",
+    "skills/cloud-run-resume/SKILL.md",
+    "skills/evidence-sources/SKILL.md",
+    "skills/experiment-launch/SKILL.md",
+    "skills/github-auth/SKILL.md",
+    "skills/hardware-experience/SKILL.md",
+    "skills/infra-experience/SKILL.md",
+    "skills/cloud-account-management/SKILL.md",
+    "skills/kaggle-cli/SKILL.md",
+    "skills/kaggle-competition-research/SKILL.md",
+    "skills/kdense-methods/SKILL.md",
+    "skills/log-monitor/SKILL.md",
+    "skills/operator-experience/SKILL.md",
+    "skills/presence-mode/SKILL.md",
+    "skills/rsi-experiment-tree/SKILL.md",
+    "skills/ruler-audit/SKILL.md",
+    "skills/scientific-plotting/SKILL.md",
+    "skills/team-collaboration/SKILL.md",
+    "skills/technical-report/SKILL.md"
+  ],
+  "hooks": [
+    "hooks/minimax-session-start.json"
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "relax-agent": {
+      "command": "python",
+      "args": [
+        "-B",
+        "${PLUGIN_ROOT}/mcp/kaggle_server.py"
+      ],
+      "cwd": "${PLUGIN_ROOT}",
+      "env": {
+        "PYTHONIOENCODING": "utf-8",
+        "PLUGIN_ROOT": "${PLUGIN_ROOT}"
+      }
+    }
+  }
+}

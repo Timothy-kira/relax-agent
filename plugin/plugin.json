@@ -1,0 +1,9 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "relax-agent",
+  "displayName": "Relax Agent",
+  "version": "1.39.12",
+  "description": "Plan, run, and review cloud experiments with reusable research, evidence, and collaboration workflows.",
+  "logo": "icon.png",
+  "skills": "./skills"
+}

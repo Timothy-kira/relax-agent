@@ -1,0 +1,20 @@
+{
+  "name": "relax-agent-companion",
+  "interface": {
+    "displayName": "Relax Agent"
+  },
+  "plugins": [
+    {
+      "name": "relax-agent",
+      "source": {
+        "source": "local",
+        "path": "./plugin"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

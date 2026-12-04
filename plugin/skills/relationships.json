@@ -1,0 +1,822 @@
+{
+  "version": "1.39.12",
+  "comment": "Single source of truth for how the skills, agents and required sources in this package relate, AND for the live state those relationships are gated on. The per-category 'Bound edges' tables in each INDEX.md are RENDERED from this file, and tools/check_plugin.py fails the build when they drift. Edit this file, then re-run the checker, or it will tell you exactly which table is stale.",
+  "state": {
+    "_comment": "Live state, declared here and read through its own tool. The graph does not store the values - it points at the readers - so it cannot drift from reality. Read it all with kaggle_presence action='status', which reports the graph state and the ask-or-auto answer together. Anything unreadable fails toward asking: the cost of a wrong 'ask' is a pause, the cost of a wrong 'auto' is an unattended irreversible action.",
+    "presence": {
+      "meaning": "whether the user is at the keyboard or has stepped away",
+      "values": [
+        "present",
+        "away"
+      ],
+      "default": "present",
+      "gates": [
+        "every 'asks' edge in this graph"
+      ],
+      "effect": {
+        "present": "ask early and often; a question is cheap here and a wrong assumption can waste a 12h run",
+        "away": "take conservative, reversible, recorded defaults; ask only for irreversible or externally visible actions"
+      },
+      "reader": "presence.describe",
+      "readTool": "kaggle_presence action=\"get\"",
+      "writeTool": "kaggle_presence action=\"set\" mode=\"present|away\""
+    },
+    "search-engine": {
+      "meaning": "which engine a DISCOVERY search uses when nobody is available to be asked",
+      "values": [
+        "google",
+        "bing"
+      ],
+      "default": "google",
+      "gates": [
+        "discovery search only; direct navigation to a known URL never asks"
+      ],
+      "effect": {
+        "present": "ask the user which engine, then apply it",
+        "away": "use the configured default and record the choice"
+      },
+      "reader": "searchengine.describe",
+      "readTool": "kaggle_search_engine action=\"describe\"",
+      "writeTool": "kaggle_search_engine action=\"use\" engine=\"<name>\""
+    }
+  },
+  "divisionOfLabour": {
+    "_comment": "Skills that two mechanisms legitimately both touch, and exactly who decides what. ModularRSI found that jointly evolving its five modules scored 44.19% against 52.43% for evolving them independently and integrating: Agent Loop and validation each learned a completion judgement, and combined they produced two gates that blocked each other until timeout. Declaring the split is the fix - deleting an edge would only hide the overlap. tools/check_plugin.py refuses a duplicated claim with no entry here, and refuses an entry whose owners do not decide distinct things."
+  },
+  "edgeTypes": {
+    "needs": "This skill cannot do its job without the other one. The other is a prerequisite, not a suggestion.",
+    "dispatches": "This skill launches the other one at runtime (a subagent task, a follow-on skill, or an external skill) as part of its own procedure.",
+    "produces": "This skill's output is the other's input. This is the hand-off edge, and it is what makes the reading order a graph rather than a list.",
+    "widget": "The decision point in this skill is rendered by that visualizer. The business skill must emit the widget; the visualizer is the presentation, not the decision.",
+    "gate": "This skill decides whether that one warrants a widget at all. It is the only thing allowed to say 'no widget here'.",
+    "browses": "This skill MUST actually open and parse this source's own pages before its research counts as complete. The floor is about the source, not the tool: reading a known URL is done with web_fetch, and the in-app browser is reserved for discovery and for pages that genuinely need rendering or a signed-in session. A search-engine snippet, a cached summary, or a search result listing about the source does NOT satisfy this edge. This is the coverage floor, and it is enforced, not aspirational.",
+    "asks": "This skill decides whether the agent may auto-decide at the other skill's decision point, or must stop and ask the user. It is the only thing allowed to raise the ask threshold.",
+    "enforces": "A tool, not a convention: the named skill's core discipline is validated in code and a malformed record is refused. Prose can be skipped; this cannot. The shape is the floor, never the ceiling - what to try next stays the agent's judgement.",
+    "loops": "The cycle this edge describes is a read-then-decide cycle, and it is enforced by a gate rather than trusted to memory: a write is refused unless the reader saw the current state. Two records cannot happen back to back without an intervening read."
+  },
+  "nodes": [
+    {
+      "id": "kaggle-cli",
+      "kind": "skill",
+      "category": "identity",
+      "path": "skills/kaggle-cli/SKILL.md"
+    },
+    {
+      "id": "cloud-account-management",
+      "kind": "skill",
+      "category": "identity",
+      "path": "skills/cloud-account-management/SKILL.md"
+    },
+    {
+      "id": "presence-mode",
+      "kind": "skill",
+      "category": "collab",
+      "path": "skills/presence-mode/SKILL.md"
+    },
+    {
+      "id": "kaggle-competition-research",
+      "kind": "skill",
+      "category": "research",
+      "path": "skills/kaggle-competition-research/SKILL.md"
+    },
+    {
+      "id": "approach-decision",
+      "kind": "skill",
+      "category": "research",
+      "path": "skills/approach-decision/SKILL.md"
+    },
+    {
+      "id": "deep-research",
+      "kind": "builtin-skill",
+      "category": "research",
+      "reference": "deep-research",
+      "shipped": false,
+      "note": "Built-in skill of the host runtime, not part of this package. Used for the general browser search, in the MAIN thread, over multiple rounds. It is also what a research node in the experiment tree goes back to."
+    },
+    {
+      "id": "github",
+      "kind": "source",
+      "category": "research",
+      "url": "https://github.com",
+      "mustBrowse": true
+    },
+    {
+      "id": "huggingface",
+      "kind": "source",
+      "category": "research",
+      "url": "https://huggingface.co",
+      "mustBrowse": true
+    },
+    {
+      "id": "arxiv",
+      "kind": "source",
+      "category": "research",
+      "url": "https://arxiv.org",
+      "mustBrowse": true
+    },
+    {
+      "id": "experiment-launch",
+      "kind": "skill",
+      "category": "experiment",
+      "path": "skills/experiment-launch/SKILL.md"
+    },
+    {
+      "id": "log-monitor",
+      "kind": "skill",
+      "category": "experiment",
+      "path": "skills/log-monitor/SKILL.md"
+    },
+    {
+      "id": "rsi-experiment-tree",
+      "kind": "skill",
+      "category": "experiment",
+      "path": "skills/rsi-experiment-tree/SKILL.md"
+    },
+    {
+      "id": "scientific-plotting",
+      "kind": "skill",
+      "category": "experiment",
+      "path": "skills/scientific-plotting/SKILL.md",
+      "note": "Step 0 is the backend: doctor, then install numpy + matplotlib on the user's word, and only then draw. Step 1 is the figure contract - conclusion, archetype, panel map, evidence hierarchy, statistics, reviewer risk - written before any plotting code, because a figure nobody needed is an invitation to read a pattern into noise. Step 2 is action='analyze' for the six figures the tree has earned. The rest - honest encoding, redundant colour, explicit uncertainty and missing data, inspected exports - is vendored from K-Dense's scientific-visualization rather than written here, because a hand-rolled plotting guide is how the engine ended up asserting colourblind safety it had never measured."
+    },
+    {
+      "id": "ablation-design",
+      "kind": "skill",
+      "category": "experiment",
+      "path": "skills/ablation-design/SKILL.md"
+    },
+    {
+      "id": "evidence-sources",
+      "kind": "skill",
+      "category": "collab",
+      "path": "skills/evidence-sources/SKILL.md"
+    },
+    {
+      "id": "github-auth",
+      "kind": "skill",
+      "category": "collab",
+      "path": "skills/github-auth/SKILL.md"
+    },
+    {
+      "id": "experiment-tree",
+      "kind": "tool",
+      "category": "experiment",
+      "reference": "kaggle_experiment_tree",
+      "note": "Validated RSI DAG. Refuses a node with no hypothesis, no parent metric, an empty reason, no operator/method family, no recorded rank, a change containing a conjunction, a dangling parent, or a base with no artifacts. The one-variable rule is arithmetic, not wording: an experiment records the `factors` it switched on ([] is the bare model every other arm is measured against) and `controls` for seed/budget/eval/retrain, and the factor set must differ from its parent's by exactly one. A two-factor change needs factorsIntent='factorial', a zero-factor run needs factorsIntent='repeat', and controls that disagree with the parent need a confoundReason - the refusals are for silence, not for the answer. A declaration is an announcement, not an arm: a settled run is measured against whatever its declaration was measured against. Read-gated: record refuses a missing or stale readRevision. Also does non-greedy parent selection (quality+progress+novelty with visit cooling, per arXiv 2607.28568 sec 5.2) and an experience board attributing gain per operator."
+    },
+    {
+      "id": "openmle-uvi",
+      "kind": "paper",
+      "category": "experiment",
+      "url": "https://arxiv.org/abs/2607.28568",
+      "note": "Frontis-MA1 / OpenMLE. Source of the four atomic operators (draft/improve/debug/crossover) and the three-factor parent selection. Its matched comparison: Medal Average 53.03% -> 60.61% over score-greedy AIRA-Evo, same model, same 12h budget. Also the origin of the Human Rank convention recorded on every metric."
+    },
+    {
+      "id": "rsi-autonomy-levels",
+      "kind": "paper",
+      "category": "experiment",
+      "url": "https://arxiv.org/abs/2609.11873",
+      "note": "The Last AI Built by Humans. L1-L5 autonomy ladder and the three recurring RSI problems: safe inheritance, autonomy attribution, evaluator exploitation. The monotone selection guarantee is the direct answer to safe inheritance - persistence is not improvement."
+    },
+    {
+      "id": "dream-rsi",
+      "kind": "paper",
+      "category": "experiment",
+      "url": "https://arxiv.org/abs/2609.14858",
+      "note": "Dream-RSI: Recursive Self-Improvement through Evolving Worlds. Source of the replay simulator (a completed discovery history is walked to score alternative exploration policies at zero execution cost), the Eq.1 objective with its cost and parallelism terms, and the monotone selection that keeps the current policy in the candidate set. Its DAG departure is documented in the code."
+    },
+    {
+      "id": "efc-2605-29682",
+      "kind": "paper",
+      "category": "experiment",
+      "url": "https://arxiv.org/abs/2605.29682",
+      "note": "Scaling Laws for Agent Harnesses via Effective Feedback Compute. EFC is the trajectory-level coordinate for feedback that is informative, valid, non-redundant and retained; raw tokens, tool calls, wall time and cost cannot distinguish useful feedback from redundant interaction. Judged per criterion here. (Note: some sources misattribute this arXiv id to an unrelated harness survey.)"
+    },
+    {
+      "id": "modular-rsi-coupling",
+      "kind": "paper",
+      "category": "experiment",
+      "url": "https://arxiv.org/abs/2609.14857",
+      "note": "ModularRSI. Carries the coupling finding that motivates divisionOfLabour: joint evolution of five modules scored 44.19% against 52.43% for independent evolution plus integration, because two completion gates blocked each other. Report-sourced figure; the mechanism it describes is the point."
+    },
+    {
+      "id": "research-sources",
+      "kind": "source-group",
+      "category": "experiment",
+      "note": "The sources a research node may name. A research node goes back to one of these when a result made the current picture insufficient."
+    },
+    {
+      "id": "search-engine",
+      "kind": "tool",
+      "category": "research",
+      "reference": "kaggle_search_engine",
+      "note": "Chooses the engine for a DISCOVERY search. Its action='ask' reads the presence state itself, so the ask-or-auto decision is made by the tool rather than remembered by the agent. Direct navigation to a known URL is exempt and never asks."
+    },
+    {
+      "id": "sources-store",
+      "kind": "tool",
+      "category": "collab",
+      "reference": "kaggle_sources",
+      "note": "The evidence store. Papers, repos, datasets and forum threads are stored once with the sentence that carries each claim, and tree nodes link to them with an explicit relation (supports / motivates / contradicts / supersedes). A node citing an id that is not in the store is rejected, so a typo cannot leave a link that silently resolves to nothing. action='doctor' reports whether the plotting backend (numpy + matplotlib) is importable and, when it is not, the exact command that installs it. It installs nothing without consent."
+    },
+    {
+      "id": "plot-engine",
+      "kind": "module",
+      "category": "experiment",
+      "reference": "mcp/plots.py",
+      "note": "numpy + matplotlib plotting engine: line, band, bar, scatter, pareto, forest. The two packages are a prerequisite, not an extra, so a missing one is reported as `backend_missing` carrying the exact install command rather than as an ImportError. A dataset with no plottable point is refused and writes no file, and a point with no measurement becomes NaN so the line breaks instead of interpolating across the gap. The palette is the audited five-colour Okabe-Ito subset, not the full eight: two of those fall below 3:1 on white."
+    },
+    {
+      "id": "k-dense-methods",
+      "kind": "provenance",
+      "category": "experiment",
+      "url": "https://github.com/K-Dense-AI/scientific-agent-skills",
+      "note": "Adapted from experimental-design and uncertainty-and-units, MIT, pinned commit 1dd0fccf46fc3c9855c4a0c313a0c57fe4319883. Scripts deliberately not vendored: every one imports numpy/pandas/scipy/statsmodels/pyDOE3, none of which this plugin requires or may assume."
+    },
+    {
+      "id": "k-dense-visualization",
+      "kind": "provenance",
+      "category": "experiment",
+      "url": "https://github.com/K-Dense-AI/claude-scientific-skills",
+      "note": "Vendored into skills/scientific-plotting/ from skills/scientific-visualization, MIT, read 2026-09-28: assets (5), references (5) and scripts (7), 187 KB. Unlike k-dense-methods the scripts ARE shipped here, because they are network-free and matplotlib-only. Kept mainly for scripts/palette_audit.py: run against this package's own palette it found 2 colours below WCAG 3:1 on white and 7 of 15 pairs colliding in greyscale - a claim the previous hand-written engine had asserted without ever measuring it. Adapted rather than copied verbatim: frontmatter flattened to this package's contract, a step 0 install gate added, action='analyze' made the entry point."
+    },
+    {
+      "id": "browser",
+      "kind": "tool",
+      "category": "research",
+      "reference": "mcp_browser",
+      "hostProvided": true,
+      "note": "Host-bound in-app browser, used to open search pages and the required first-party sites. Session-scoped: a detached subagent does not have it, which is why the browsing happens in the main thread. Provided by the host, not registered by this package."
+    },
+    {
+      "id": "technical-report",
+      "kind": "skill",
+      "category": "collab",
+      "path": "skills/technical-report/SKILL.md"
+    },
+    {
+      "id": "dataset-publisher",
+      "kind": "tool",
+      "category": "collab",
+      "reference": "kaggle_datasets_publish",
+      "note": "Publishes a release bundle as a Kaggle dataset and returns its URL. Reports the file count, total size and largest files before writing anything, because a git host refuses a large bundle and a dataset is the route that works. Writes outside, so it waits for a yes."
+    },
+    {
+      "id": "ablation-table",
+      "kind": "tool",
+      "category": "experiment",
+      "reference": "kaggle_experiment_tree",
+      "note": "action='ablate' on kaggle_experiment_tree. Reads the recorded factor sets back and reports the comparison set rather than a table of remembered deltas: every edge isolating exactly one factor in whichever direction it was run, the interactions four DISTINCT arms make computable, the effects measured only alongside another factor, the arms whose controls disagree and therefore have no attributable delta, and the noise floor implied by any configuration run twice. It refuses to invent a baseline, to report an interaction from a degenerate triple where A+B is reachable as both the pair and a solo arm, and to attribute a delta across disagreeing controls."
+    },
+    {
+      "id": "ruler-audit",
+      "kind": "skill",
+      "category": "experiment",
+      "path": "skills/ruler-audit/SKILL.md",
+      "note": "Metric resolution and stall triage, adapted from Anthropic claude-api shared/evals (Apache-2.0), NOTICE in its own directory. Owns the question the tree cannot ask: whether the metric can resolve the change being declared. calibrate records the noise floor with the two variance layers apart (seedSpread wants more repetitions, rebuildSpread wants the rebuild out of the measured path); declare then refuses an atLeast below that floor; settle judges against the largest of the declared floor, the arm spread and the calibrated one, naming in floorFrom only the terms that tied; regrade re-judges stored results under a new ruler without writing. Its four other stall buckets are not new mechanisms - artifact gap, harness (failureLayer), structural (parent null) and variance (partial + ablate repeats) already exist - and pointing at those existing ones is the point of the table. Only judge-disagreement is new, and it is the one worth stopping for."
+    },
+    {
+      "id": "kdense-methods",
+      "kind": "skill",
+      "category": "research",
+      "path": "skills/kdense-methods/SKILL.md"
+    },
+    {
+      "id": "cloud-run-resume",
+      "kind": "skill",
+      "category": "experiment",
+      "path": "skills/cloud-run-resume/SKILL.md"
+    },
+    {
+      "id": "team-collaboration",
+      "kind": "skill",
+      "category": "collab",
+      "path": "skills/team-collaboration/SKILL.md"
+    },
+    {
+      "id": "run-resume-driver",
+      "kind": "module",
+      "category": "experiment",
+      "reference": "mcp/run_resume.py",
+      "note": "Explicit read-only observation recovery; no model calls, submission replay or accelerator allocation."
+    },
+    {
+      "id": "team-tasks-driver",
+      "kind": "module",
+      "category": "collab",
+      "reference": "mcp/team_tasks.py",
+      "note": "Revisioned task coordination and k-of-n local checks; native GitHub permission and review authority remain separate."
+    },
+    {
+      "id": "infra-experience",
+      "kind": "skill",
+      "category": "experiment",
+      "path": "skills/infra-experience/SKILL.md"
+    },
+    {
+      "id": "operator-experience",
+      "kind": "skill",
+      "category": "experiment",
+      "path": "skills/operator-experience/SKILL.md"
+    },
+    {
+      "id": "hardware-experience",
+      "kind": "skill",
+      "category": "experiment",
+      "path": "skills/hardware-experience/SKILL.md"
+    }
+  ],
+  "edges": [
+    {
+      "from": "cloud-account-management",
+      "to": "kaggle-cli",
+      "type": "needs",
+      "when": "every list, switch and status call is a kaggle_accounts / kaggle-cli call"
+    },
+    {
+      "from": "kaggle-competition-research",
+      "to": "kaggle-cli",
+      "type": "needs",
+      "rung": "survey",
+      "when": "slug and leaderboard in preflight, then forum and kernels-list inside survey's four subagents - every one of those goes through the CLI tools, which is why the account is checked before the wave and not during it"
+    },
+    {
+      "from": "kaggle-competition-research",
+      "to": "deep-research",
+      "type": "dispatches",
+      "rung": "field",
+      "when": "the general search runs in the MAIN thread over multiple rounds with no subagent dispatched anywhere, and the source forensics that follow it are that same thread rather than a second one"
+    },
+    {
+      "from": "kaggle-competition-research",
+      "to": "github",
+      "type": "browses",
+      "rung": "forensics",
+      "when": "the research is not complete until GitHub's own pages were opened and parsed, not merely quoted by a search engine"
+    },
+    {
+      "from": "kaggle-competition-research",
+      "to": "huggingface",
+      "type": "browses",
+      "rung": "forensics",
+      "when": "same floor for Hugging Face model and dataset pages"
+    },
+    {
+      "from": "kaggle-competition-research",
+      "to": "arxiv",
+      "type": "browses",
+      "rung": "forensics",
+      "when": "same floor for the arXiv listing and the paper pages themselves"
+    },
+    {
+      "from": "kaggle-competition-research",
+      "to": "approach-decision",
+      "type": "produces",
+      "rung": "decide",
+      "when": "the plan's constraints and open questions are what the fork/write call is judged against"
+    },
+    {
+      "from": "approach-decision",
+      "to": "kaggle-competition-research",
+      "type": "needs",
+      "when": "the decision is only auditable if the evidence under it was gathered"
+    },
+    {
+      "from": "kaggle-competition-research",
+      "to": "search-engine",
+      "type": "needs",
+      "rung": "field",
+      "when": "a discovery search needs an engine, and the engine is a question until the presence state says otherwise"
+    },
+    {
+      "from": "search-engine",
+      "to": "presence-mode",
+      "type": "needs",
+      "when": "its 'ask' action reads the presence state, so the ask-or-auto decision is made by the tool rather than remembered by the agent"
+    },
+    {
+      "from": "kaggle-competition-research",
+      "to": "browser",
+      "type": "needs",
+      "rung": "field",
+      "when": "search pages at field, and the three required sites at forensics, are opened with the in-app browser, which only the main session has - a detached subagent would be left with plain fetches"
+    },
+    {
+      "from": "experiment-launch",
+      "to": "kaggle-cli",
+      "type": "needs",
+      "when": "quota, accelerator market state and the push itself"
+    },
+    {
+      "from": "experiment-launch",
+      "to": "cloud-account-management",
+      "type": "needs",
+      "when": "whose quota pays for this run is decided before anything is pushed"
+    },
+    {
+      "from": "experiment-launch",
+      "to": "log-monitor",
+      "type": "produces",
+      "when": "a run that produces logs is a run that needs watching"
+    },
+    {
+      "from": "experiment-launch",
+      "to": "rsi-experiment-tree",
+      "type": "produces",
+      "when": "the first result is the first node of the tree"
+    },
+    {
+      "from": "log-monitor",
+      "to": "experiment-launch",
+      "type": "needs",
+      "when": "there has to be a live ref to poll and a terminal state to watch for"
+    },
+    {
+      "from": "log-monitor",
+      "to": "rsi-experiment-tree",
+      "type": "produces",
+      "when": "an error or a terminal state is the observation a node records"
+    },
+    {
+      "from": "rsi-experiment-tree",
+      "to": "experiment-launch",
+      "type": "needs",
+      "when": "a node without a run behind it is a claim, not an experiment"
+    },
+    {
+      "from": "rsi-experiment-tree",
+      "to": "team-collaboration",
+      "type": "produces",
+      "when": "the base, its cost and the refuted set are read from the tree, never from recollection"
+    },
+    {
+      "from": "experiment-tree",
+      "to": "rsi-experiment-tree",
+      "type": "enforces",
+      "when": "the node shape is validated in code, so a missing hypothesis, an empty reason, a two-change 'and', a dangling parent or an unreproducible base is refused rather than written"
+    },
+    {
+      "from": "experiment-tree",
+      "to": "rsi-experiment-tree",
+      "type": "loops",
+      "when": "record refuses a missing or stale readRevision, so the tree is read before every node: two records cannot happen back to back without an intervening read"
+    },
+    {
+      "from": "rsi-experiment-tree",
+      "to": "research-sources",
+      "type": "needs",
+      "when": "a research node names the source it went back to, because a result made the current picture insufficient; the tool refuses a target outside this group"
+    },
+    {
+      "from": "rsi-experiment-tree",
+      "to": "openmle-uvi",
+      "type": "needs",
+      "when": "the four atomic operators, the three-factor parent selection and the Human Rank convention all come from here; it is why an operator and a rank are mandatory on every experiment node"
+    },
+    {
+      "from": "rsi-experiment-tree",
+      "to": "rsi-autonomy-levels",
+      "type": "needs",
+      "when": "the L1-L5 ladder explains which decisions the agent is allowed to take itself, and its three failure modes explain why refuted nodes are kept as evidence rather than deleted"
+    },
+    {
+      "from": "rsi-experiment-tree",
+      "to": "dream-rsi",
+      "type": "needs",
+      "when": "the replay simulator is the reason the tree is archived into rounds: a completed history is walked to score alternative exploration policies without re-running anything"
+    },
+    {
+      "from": "rsi-experiment-tree",
+      "to": "efc-2605-29682",
+      "type": "needs",
+      "when": "raw quota and wall time cannot tell useful feedback from redundant work, so the cost term is computed on effective feedback and judged per criterion"
+    },
+    {
+      "from": "rsi-experiment-tree",
+      "to": "modular-rsi-coupling",
+      "type": "needs",
+      "when": "two mechanisms owning one decision point is the documented failure that cost ModularRSI eight points; divisionOfLabour is the guard"
+    },
+    {
+      "from": "rsi-experiment-tree",
+      "to": "experiment-tree",
+      "type": "needs",
+      "when": "the skill defines what a node must mean; the tool is what makes that definition binding"
+    },
+    {
+      "from": "rsi-experiment-tree",
+      "to": "kaggle-competition-research",
+      "type": "dispatches",
+      "when": "a research node re-runs the same research sweep on purpose; re-reading the forum because a result told you to is the tree recording why"
+    },
+    {
+      "from": "experiment-launch",
+      "to": "experiment-tree",
+      "type": "needs",
+      "when": "a completed run is a node, and the node cannot be written without first reading the tree"
+    },
+    {
+      "from": "log-monitor",
+      "to": "experiment-tree",
+      "type": "needs",
+      "when": "an unattended auto-advance records a node, and the read-gate is what keeps an overnight loop off a stale base"
+    },
+    {
+      "from": "team-collaboration",
+      "to": "rsi-experiment-tree",
+      "type": "needs",
+      "when": "the document is derived from the tree so it cannot claim a base the tree lacks"
+    },
+    {
+      "from": "team-collaboration",
+      "to": "github-auth",
+      "type": "dispatches",
+      "when": "the relay should reach another machine, and only then"
+    },
+    {
+      "from": "github-auth",
+      "to": "team-collaboration",
+      "type": "needs",
+      "when": "it authenticates the transport for a handoff, and owns no handoff content"
+    },
+    {
+      "from": "presence-mode",
+      "to": "cloud-account-management",
+      "type": "asks",
+      "when": "picking which account is a cheap reversible call when the user is away, and a question when they are present"
+    },
+    {
+      "from": "presence-mode",
+      "to": "experiment-launch",
+      "type": "asks",
+      "when": "engine and time limit are auto-decided when away only within a stated, conservative cap; never past remaining quota"
+    },
+    {
+      "from": "presence-mode",
+      "to": "approach-decision",
+      "type": "asks",
+      "when": "fork-vs-write defaults to the auditable path when away"
+    },
+    {
+      "from": "presence-mode",
+      "to": "log-monitor",
+      "type": "asks",
+      "when": "a terminal state auto-advances to the next tree node when away, and reports when present"
+    },
+    {
+      "from": "presence-mode",
+      "to": "team-collaboration",
+      "type": "asks",
+      "when": "a handoff may be drafted unattended, but pushing it anywhere is never auto-decided"
+    },
+    {
+      "from": "presence-mode",
+      "to": "kaggle-competition-research",
+      "type": "asks",
+      "when": "the two research agenda questions and the plan review are asked in either mode, so research stops and waits for them; between them research self-advances, and research decides what the questions ask"
+    },
+    {
+      "from": "presence-mode",
+      "to": "search-engine",
+      "type": "asks",
+      "when": "present: ask which engine for a discovery search. away: use the default and record it. Direct navigation to a known URL is exempt either way."
+    },
+    {
+      "from": "rsi-experiment-tree",
+      "to": "evidence-sources",
+      "type": "needs",
+      "when": "the tree refuses a concluded node with no provenance, and this is how provenance is supplied - neither half works alone"
+    },
+    {
+      "from": "evidence-sources",
+      "to": "rsi-experiment-tree",
+      "type": "needs",
+      "when": "a source is stored so a node can cite it; a store nobody cites is a reading list, not evidence"
+    },
+    {
+      "from": "rsi-experiment-tree",
+      "to": "scientific-plotting",
+      "type": "needs",
+      "when": "a score, a spread, a per-operator gain and a cost frontier are numbers a table cannot argue with; the figures are the analysis"
+    },
+    {
+      "from": "scientific-plotting",
+      "to": "rsi-experiment-tree",
+      "type": "needs",
+      "when": "every figure is drawn from the tree, and action='analyze' attaches each one back to the nodes it came from"
+    },
+    {
+      "from": "rsi-experiment-tree",
+      "to": "ablation-design",
+      "type": "needs",
+      "when": "one-variable nodes, honest replication and recorded cost are what make a kept node interpretable rather than merely true"
+    },
+    {
+      "from": "ablation-design",
+      "to": "rsi-experiment-tree",
+      "type": "needs",
+      "when": "it adapts design methodology to this tree's node shape; without the tree there is nothing for it to shape"
+    },
+    {
+      "from": "ablation-design",
+      "to": "ablation-table",
+      "type": "needs",
+      "when": "designing the batch and reading what it established are two halves: this skill decides which arms to run and what to hold fixed, and the table reports the edges, the interactions four distinct arms make computable, the effects measured only alongside something else, and the arms whose controls disagree"
+    },
+    {
+      "from": "ablation-table",
+      "to": "rsi-experiment-tree",
+      "type": "enforces",
+      "when": "action='ablate' is built from the recorded factor sets, not re-derived from prose: the primitive is an edge between two arms differing by exactly one factor, which is direction-free, so add-one-in and leave-one-out are the same edges read up or down"
+    },
+    {
+      "from": "kaggle-competition-research",
+      "to": "evidence-sources",
+      "type": "produces",
+      "rung": "forensics",
+      "when": "every paper and repo the sweep opened is stored once - from method's fetches and from field and forensics - so a later review can re-read it instead of re-searching, and a source nobody stored reads as a source that does not exist"
+    },
+    {
+      "from": "sources-store",
+      "to": "experiment-tree",
+      "type": "enforces",
+      "when": "a node citing a source id that is not in the store is refused, so provenance can never dangle"
+    },
+    {
+      "from": "plot-engine",
+      "to": "rsi-experiment-tree",
+      "type": "enforces",
+      "when": "action='analyze' turns the recorded samples and costs into figures, and reports every figure it could not draw rather than omitting it silently"
+    },
+    {
+      "from": "ablation-design",
+      "to": "k-dense-methods",
+      "type": "needs",
+      "when": "it is an adaptation; the upstream bodies and their licence are recorded here so the provenance is not lost"
+    },
+    {
+      "from": "scientific-plotting",
+      "to": "k-dense-visualization",
+      "type": "needs",
+      "when": "its assets, references and scripts are vendored from there under MIT; deleting the node would leave a third-party licence with nothing pointing at it, and the palette audit that cleared this engine's colours lives in those scripts"
+    },
+    {
+      "from": "technical-report",
+      "to": "rsi-experiment-tree",
+      "type": "produces",
+      "when": "the report is written from action='report' on that tree; every sentence traces to a row"
+    },
+    {
+      "from": "technical-report",
+      "to": "scientific-plotting",
+      "type": "needs",
+      "when": "the figures come from analyze, and the ones it could not draw are stated as a limitation"
+    },
+    {
+      "from": "technical-report",
+      "to": "evidence-sources",
+      "type": "needs",
+      "when": "the bibliography is the tree's own sources, each with the sentence that supports the claim"
+    },
+    {
+      "from": "technical-report",
+      "to": "team-collaboration",
+      "type": "needs",
+      "when": "the handoff and the report are two documents off one tree - continuity versus publication"
+    },
+    {
+      "from": "technical-report",
+      "to": "github-auth",
+      "type": "dispatches",
+      "when": "the code repository link in the report, when this machine cannot authenticate"
+    },
+    {
+      "from": "technical-report",
+      "to": "dataset-publisher",
+      "type": "enforces",
+      "when": "artifacts too large for a git host go to a Kaggle dataset, and the report carries the URL"
+    },
+    {
+      "from": "ruler-audit",
+      "to": "rsi-experiment-tree",
+      "type": "gate",
+      "when": "a declaration below the noise floor cannot be read, and a verdict below it is partial rather than confirmed; the tree enforces the arithmetic, this skill says what to do when the arithmetic refuses"
+    },
+    {
+      "from": "ruler-audit",
+      "to": "ablation-design",
+      "type": "gate",
+      "when": "design a batch of ablations whose deltas are expected to clear the floor, or say up front that the batch can only measure variance"
+    },
+    {
+      "from": "kaggle-competition-research",
+      "to": "ruler-audit",
+      "type": "needs",
+      "rung": "anchor",
+      "when": "the held-out set is declared at plan time, so the calibration that decides whether the search split is comparable is written then too, not on the day of the first declare"
+    },
+    {
+      "from": "ruler-audit",
+      "to": "evidence-sources",
+      "type": "needs",
+      "when": "the two variance layers and the five stall buckets are adapted from published work, and an adaptation whose source cannot be re-read is indistinguishable from a guess"
+    },
+    {
+      "from": "kaggle-competition-research",
+      "to": "kdense-methods",
+      "type": "needs",
+      "rung": "method",
+      "when": "between wave 1 and wave 2, in the main thread, the index is refreshed and searched with the words wave 1 just produced; it is the same act as directing the general search, one step earlier"
+    },
+    {
+      "from": "rsi-experiment-tree",
+      "to": "kdense-methods",
+      "type": "needs",
+      "when": "consider returns published method on every declaration, and re-reads it when the tree stalls or a branch opens on data the old findings do not cover"
+    },
+    {
+      "from": "ruler-audit",
+      "to": "kdense-methods",
+      "type": "needs",
+      "when": "stage 2 and stage 4 each hand off to it, and only after the ruler has said the metric can resolve the change - a method cannot rescue a measurement that cannot see the result"
+    },
+    {
+      "from": "kdense-methods",
+      "to": "evidence-sources",
+      "type": "produces",
+      "when": "a skill that was actually downloaded and read is stored with its name and the upstream commit, on the same relations as a paper, so a later review can re-read it instead of re-searching"
+    },
+    {
+      "from": "kdense-methods",
+      "to": "github-auth",
+      "type": "needs",
+      "when": "the scrape and the download are authenticated, and a refused request is not evidence that anything is missing - the two have to stay distinguishable or the index is retired for a reason nobody can see"
+    },
+    {
+      "from": "presence-mode",
+      "to": "kdense-methods",
+      "type": "asks",
+      "when": "a download that fails stops and asks, because a method that is silently missing reads as a method that does not exist; away, the decision to continue on cache is recorded and marked for the user's return"
+    },
+    {
+      "from": "experiment-launch",
+      "to": "cloud-run-resume",
+      "type": "needs",
+      "when": "an already submitted exact run loses its observer or connection; inspect and resume observation instead of resubmitting"
+    },
+    {
+      "from": "team-collaboration",
+      "to": "github-auth",
+      "type": "needs",
+      "when": "explicit remote sync is requested and this participant has no existing verified repository authentication"
+    },
+    {
+      "from": "cloud-run-resume",
+      "to": "run-resume-driver",
+      "type": "enforces",
+      "when": "the CLI resumes only the frozen receipt and read-only observer, retaining deadlines and unknown resource occupancy"
+    },
+    {
+      "from": "team-collaboration",
+      "to": "team-tasks-driver",
+      "type": "enforces",
+      "when": "task mutation checks revisions, dependencies and distinct current-candidate votes; local assertions never replace GitHub authorization"
+    },
+    {
+      "from": "experiment-launch",
+      "to": "infra-experience",
+      "type": "needs",
+      "when": "a current task plan depends on previously reviewed infra experience; retrieve a bounded matching topic summary before choosing a new experiment"
+    },
+    {
+      "from": "infra-experience",
+      "to": "evidence-sources",
+      "type": "needs",
+      "when": "topic experience must retain exact source or independently reviewed run evidence and its applicability conditions"
+    },
+    {
+      "from": "experiment-launch",
+      "to": "operator-experience",
+      "type": "needs",
+      "when": "a current task plan depends on previously reviewed operator experience; retrieve a bounded matching topic summary before choosing a new experiment"
+    },
+    {
+      "from": "operator-experience",
+      "to": "evidence-sources",
+      "type": "needs",
+      "when": "topic experience must retain exact source or independently reviewed run evidence and its applicability conditions"
+    },
+    {
+      "from": "experiment-launch",
+      "to": "hardware-experience",
+      "type": "needs",
+      "when": "a current task plan depends on previously reviewed hardware experience; retrieve a bounded matching topic summary before choosing a new experiment"
+    },
+    {
+      "from": "hardware-experience",
+      "to": "evidence-sources",
+      "type": "needs",
+      "when": "topic experience must retain exact source or independently reviewed run evidence and its applicability conditions"
+    }
+  ]
+}

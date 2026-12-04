@@ -1,0 +1,55 @@
+# Python bytecode: regenerated on every run, and machine-specific, so it must never be
+# published. The plugin package is meant to be readable and reproducible, not to carry
+# build residue from whoever last ran it.
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Runtime state must never be committed. The plugin's state lives outside the package
+# (~/.kaggle-agent, which holds the trees, runs, plots, sources and the account store), but a
+# stray local run can still drop one here.
+#
+# Every pattern below is ANCHORED to the package root with a leading slash, and that is
+# load-bearing rather than cosmetic. A pattern with no internal separator — `handoff/`,
+# `sources/`, `plots/` — matches at *any* depth, so an unanchored `handoff/` silently
+# excluded `skills/handoff/SKILL.md`: a skill the manifest declares, the relationship
+# graph references, and the collab category links to. The package passed all 842 checks,
+# because every one of them reads the working tree and the file was sitting right there on
+# disk; only the repository was short a skill. A published package that fails to import is
+# exactly the failure this file is supposed to prevent, so the rules stay anchored and
+# `tools/check_plugin.py` asserts that no manifest path is gitignored.
+/presence.json
+/log-monitor.json
+/search-engine.json
+/config.json
+/credentials.json
+/accounts.json
+/handoff/
+/sources/
+/plots/
+/local-runs/
+/skill-cache/
+*.tmp
+
+# Agent Plugins 1.0 view of this package, written by the runtime at import time
+# (observed 2026-09-27): it generates a root plugin.json and mcp.json alongside the
+# MiniMax pair so a conformant client can read the same package. They are derived
+# output, not source, and the runtime recreates them on every import — so they are
+# deliberately not published. Ship them by hand if cross-client portability matters
+# more than a single canonical manifest.
+/plugin.json
+/mcp.json
+
+# OS and editor noise
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+.idea/
+.vscode/
+
+# Local run data and account material
+/operations/
+/.env
+/.env.*
+/.pytest_cache/

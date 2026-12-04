@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "mcpServers": {
+    "relax-agent": {
+      "type": "stdio",
+      "command": "python",
+      "args": [
+        "-B",
+        "-c",
+        "import os,sys,glob,json;_e=os.path.expanduser;_d=os.path.dirname\ndef _ours(c):\n r=_d(_d(os.path.abspath(c)))\n try:\n  with open(os.path.join(r,'.minimax-plugin','plugin.json'),encoding='utf-8') as f: n=json.load(f).get('name')\n except (OSError,ValueError,AttributeError): return False\n return n in ('relax-agent','kaggle-agent') and os.path.isfile(os.path.join(r,'mcp','kaggle_server.py'))\n_g=os.path.abspath(sys.argv[1]) if len(sys.argv)>1 and sys.argv[1] else ''\n_roots=[p for p in (os.environ.get('PLUGIN_ROOT',''),)+tuple(_e(x) for x in ('~/.minimax/plugins','~/.mavis/plugins','~/.minimax/v2/plugin-cache','~/.minimax/v2/plugin-import')) if p and not p.startswith('$')]\n_p=_g if _g and os.path.isfile(_g) and _ours(_g) else next((c for r in _roots for c in sorted(glob.glob(os.path.join(r,'**','agent_server.py'),recursive=True)) if _ours(c)),None)\n_p is None and sys.exit('relax-agent: cannot locate mcp/agent_server.py; given '+(_g or '(no path)')+', tried '+', '.join(_roots))\nsys.argv=[_p];sys.path.insert(0,_d(_p));exec(compile(open(_p,encoding='utf-8').read(),_p,'exec'),{'__name__':'__main__','__file__':_p,'__package__':None})",
+        "./mcp/agent_server.py"
+      ],
+      "env": {"RELAX_AGENT_HOST": "minimax"},
+      "description": "Relax Agent: Kaggle notebooks, competitions, accounts and accelerator quota as local tools. Sign in once with kaggle_accounts action='add', or from a terminal with 'kaggle-cli.cmd login' (Windows) / 'python3 bin/kaggle-cli.sh login' (macOS, Linux); credentials resolve from KAGGLE_API_TOKEN, ~/.kaggle-agent/, or KAGGLE_KEY.",
+      "timeout": 900000
+    }
+  }
+}

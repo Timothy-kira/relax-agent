@@ -1,0 +1,7 @@
+{
+  "relax-agent-session": {
+    "SessionStart": [
+      {"type": "command", "command": "python -B ./mcp/antigravity_session_start.py", "timeout": 5}
+    ]
+  }
+}

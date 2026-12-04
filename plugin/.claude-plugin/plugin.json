@@ -1,0 +1,28 @@
+{
+  "name": "relax-agent",
+  "version": "1.39.12",
+  "description": "Relax Agent: cloud experiments, reusable skills, evidence, and distributed collaboration across Kaggle, Colab, GitHub, and Codex.",
+  "author": {
+    "name": "Akira"
+  },
+  "repository": "https://github.com/Timothy-kira/relax-agent",
+  "keywords": [
+    "kaggle",
+    "competition",
+    "research",
+    "experiments"
+  ],
+  "mcpServers": {
+    "relax-agent": {
+      "command": "python",
+      "args": [
+        "-B",
+        "${CLAUDE_PLUGIN_ROOT}/mcp/kaggle_server.py"
+      ],
+      "env": {
+        "PLUGIN_ROOT": "${CLAUDE_PLUGIN_ROOT}",
+        "PYTHONIOENCODING": "utf-8"
+      }
+    }
+  }
+}

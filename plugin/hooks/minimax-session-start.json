@@ -1,0 +1,11 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {"type": "command", "command": "python -B \"${PLUGIN_ROOT}/mcp/minimax_session_start.py\"", "timeout": 10}
+        ]
+      }
+    ]
+  }
+}
