@@ -119,12 +119,18 @@ def store_lock(*, timeout: Optional[float] = None, deadline: Optional[float] = N
             return
         os.makedirs(store_dir(), exist_ok=True)
         attempted = False
+        saw_exists = False
+        permission_error = None
         while True:
             if attempted and time.monotonic() >= deadline:
+                if permission_error is not None and not saw_exists:
+                    raise permission_error
                 raise TimeoutError('the source store lock deadline expired')
             attempted = True
+            created = False
             try:
                 fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                created = True
                 try:
                     try:
                         owner = f"{os.getpid()} {time.time():.3f}" + (' ' + owner_nonce if owner_nonce is not None else '')
@@ -137,6 +143,7 @@ def store_lock(*, timeout: Optional[float] = None, deadline: Optional[float] = N
                     raise
                 break
             except FileExistsError:
+                saw_exists = True
                 if time.monotonic() >= deadline:
                     raise TimeoutError('the source store lock deadline expired')
                 try:
@@ -147,6 +154,19 @@ def store_lock(*, timeout: Optional[float] = None, deadline: Optional[float] = N
                     with contextlib.suppress(FileNotFoundError):
                         os.remove(path)
                     continue
+                time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
+            except PermissionError as error:
+                if created:
+                    raise
+                # Windows reports an exclusive create against a lock file the previous holder
+                # has only just removed as access denied rather than "already exists", so retry
+                # it like any other contention; at the deadline a store never seen as contended
+                # surfaces the permission failure itself instead of a lock timeout.
+                permission_error = error
+                if time.monotonic() >= deadline:
+                    if saw_exists:
+                        raise TimeoutError('the source store lock deadline expired')
+                    raise
                 time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
         _held_locks[path] = 1
         try:
@@ -398,7 +418,7 @@ def search(query: str = "", kind: str = "", licence: str = "",
             continue
         if lic and rec.get("licence") != lic:
             continue
-        if needs_extract and not rec.get("extracts"):
+        if needs_extract and rec.get("extracts"):
             continue
         if q:
             hay = " ".join(str(rec.get(f, "")) for f in
@@ -483,12 +503,17 @@ def stats() -> dict[str, Any]:
     by_kind: dict[str, int] = {}
     by_licence: dict[str, int] = {}
     no_licence = 0
+    blank_licence = 0
     no_extract = 0
     for r in recs.values():
         by_kind[r.get("kind", "?")] = by_kind.get(r.get("kind", "?"), 0) + 1
-        lic = r.get("licence", "unknown")
+        licence = r.get("licence", "unknown")
+        lic = str(licence).strip().lower() if licence is not None else ""
         by_licence[lic] = by_licence.get(lic, 0) + 1
-        if lic in ("unknown", "unspecified", "none"):
+        if not str(lic).strip():
+            blank_licence += 1
+            no_licence += 1
+        elif lic in ("unknown", "unspecified", "none"):
             no_licence += 1
         if not r.get("extracts"):
             no_extract += 1
@@ -497,6 +522,12 @@ def stats() -> dict[str, Any]:
         "byKind": by_kind,
         "byLicence": by_licence,
         "missingLicence": no_licence,
+        "blankLicence": blank_licence,
+        "missingLicenceNote": (
+            "missing licence counts a licence recorded as unknown, unspecified or none, "
+            "and a blank field. A source whose licence is honestly unknown is a finding, "
+            "not a gap to fill with a guess."
+        ),
         "withoutExtract": no_extract,
         "path": store_dir(),
         "note": (

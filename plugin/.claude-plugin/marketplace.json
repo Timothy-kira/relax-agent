@@ -1,0 +1,14 @@
+{
+  "name": "relax-agent-companion",
+  "owner": {
+    "name": "Timothy-kira"
+  },
+  "plugins": [
+    {
+      "name": "relax-agent",
+      "source": "./",
+      "displayName": "Relax Agent"
+    }
+  ],
+  "description": "Relax Agent tools and skills for cloud experiments."
+}

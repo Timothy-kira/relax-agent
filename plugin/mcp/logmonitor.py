@@ -626,6 +626,15 @@ def set_target(kind: str, ref: str = "", path: str = "", account: str = "") -> d
             "ref" if kind == "kaggle" else "path"
         ) == target.get("ref" if kind == "kaggle" else "path")
 
+    if kind == "kaggle" and "account" not in target:
+        # Identity here is kind + ref, so a re-registration that omits the account would
+        # otherwise replace an entry that records one with an entry that records none, and
+        # the stored watch would fall back to whichever account is active at fetch time.
+        # Omitting the account must never strip a binding that is already on disk.
+        previous = next((t for t in data["targets"] if same(t)), None)
+        inherited = str((previous or {}).get("account") or "").strip()
+        if inherited:
+            target["account"] = inherited
     data["targets"] = [t for t in data["targets"] if not same(t)] + [target]
     # A fresh run is the moment worth watching closely, so a new target restarts the
     # ladder at its first rung rather than inheriting the last one's slack. It also starts

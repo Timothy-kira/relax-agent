@@ -339,6 +339,13 @@ def _observe(context: dict, token: str, deadline: float) -> dict:
         request['versionLabel'] = 'v' + match[2]
     row = server._ownership_rpc('kernels.KernelsApiService/GetKernelSessionStatus', request, token, deadline)
     status = str(row.get('status', '')).lower()
+    if not row and match and metadata.get("currentVersionNumber") == int(match[2]):
+        # A kernel the platform is still holding has no session yet, so this endpoint has no
+        # status to report and answers with an empty object. Measured on live runs: a COMPLETE
+        # kernel answered with a status field while every queued kernel answered with an empty
+        # object. That is a live run, not an identity failure, so it must not be classified as
+        # a permanent read error that closes recovery for good.
+        status = 'queued'
     if status not in ACTIVE | TERMINAL:
         raise ValueError('Exact provider status is unrecognized')
     result = {'status': status, 'kernel_id': expected, 'ref': context['ref'],
@@ -590,6 +597,11 @@ def _step(context: dict, state: dict, *, now: float | None = None,
             wall_deadline=state['monitor_deadline'])
     else:
         state['last_explicit_terminal_check'].update(checked_at=time.time(), status=result['status'])
+    # A successful read supersedes whatever the last failed step recorded; leaving the old
+    # reason behind would tell a later reader the identity is unverified while this step
+    # proved it.
+    state.pop('reason', None)
+    state.pop('error_kind', None)
     state['observation'] = result
     state['baseline_established'] = True
     state['next_observation_at'] = time.time() + 180
@@ -624,6 +636,34 @@ def _existing_owner(directory: Path) -> dict | None:
     if current.get('status') != 'live' or not identity.get('start_token'):
         raise ValueError('Recovery owner identity cannot be verified')
     return current if current.get('start_token') == identity['start_token'] else None
+
+
+def _queue_hold_deadline(context: dict, original: float) -> float:
+    """Honour the queue hold kernel_run_hook persisted while the platform held the submission.
+
+    The observer extends its own deadline only while the run is queued and records every
+    extension in queue-hold.json next to the receipt. Recovery must not abandon a run the
+    platform is still holding merely because the original receipt deadline has passed, so the
+    persisted hold wins - bounded by the same allowance the observer itself uses.
+    """
+    if context.get('kind') != 'kaggle':
+        return original
+    try:
+        hold = _read(Path(context['receipt_path']).with_name('queue-hold.json'))
+    except (OSError, ValueError):
+        return original
+    if not isinstance(hold, dict) or hold.get('ref') != context.get('ref'):
+        return original
+    try:
+        deadline = float(hold['deadline'])
+    except (KeyError, TypeError, ValueError):
+        return original
+    if not math.isfinite(deadline):
+        return original
+    accepted = (context.get('receipt') or {}).get('acceptedAt')
+    if type(accepted) not in (int, float) or not math.isfinite(accepted):
+        return original
+    return max(original, min(deadline, accepted + 43200))
 
 
 def resume_run(receipt: str | Path, *, account: str | None = None,
@@ -675,6 +715,7 @@ def resume_run(receipt: str | Path, *, account: str | None = None,
         del token
         now = time.time()
         original = context.get('deadline') or now + 45
+        original = _queue_hold_deadline(context, original)
         deadline = now + monitor_seconds if monitor_seconds is not None else old.get('monitor_deadline', original)
         if monitor_seconds is not None and old.get('network'):
             # Renew only an explicitly requested monitoring window, never cloud execution,

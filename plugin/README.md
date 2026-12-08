@@ -111,13 +111,19 @@ lives in [`skills/relationships.json`](skills/relationships.json) and is rendere
 
 ## Install
 
-Download [Relax Agent 1.39.12](https://github.com/Timothy-kira/relax-agent/releases/tag/v1.39.12)
+Download [Relax Agent 1.39.13](https://github.com/Timothy-kira/relax-agent/releases/tag/v1.39.13)
 and extract the `relax-agent` directory.
 
 - Codex: run `codex plugin marketplace add ./relax-agent`, then
   `codex plugin add relax-agent@relax-agent-companion`.
 - MiniMax Code: copy the directory to `~/.minimax/plugins/relax-agent`.
 - Antigravity: copy the directory to `~/.gemini/config/plugins/relax-agent`.
+- Claude Code: run `claude plugin marketplace add ./relax-agent`, then
+  `claude plugin install relax-agent@relax-agent-companion`.
+
+Upgrade the existing installation in place. After the new plugin is enabled, use the host's
+plugin manager to retire any older Relax Agent or Kaggle Agent registration. In Codex, keep
+`relax-agent@relax-agent-companion` when MiniMax Design has already set it up.
 
 Open a new host session after installation. Existing account state stays in the user data directory.
 

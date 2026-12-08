@@ -181,6 +181,65 @@ def archive_colab(directory: Path, manifest: dict, state: dict) -> Path:
     return target / "progress.json"
 
 
+def _resume_state(receipt_path: Path, row: dict) -> dict | None:
+    """Disclose an explicit recovery watcher, whose state lives outside run-evidence."""
+    try:
+        import run_resume
+
+        inspected = run_resume.inspect_run(receipt_path, account=row.get("account"))
+    except (ImportError, OSError, ValueError):
+        # A receipt the recovery path cannot inspect, such as one frozen without a kernel id,
+        # still belongs in the evidence list. It simply has no resume disclosure.
+        return None
+    state = inspected.get("state") or {}
+    if not state:
+        return None
+    observation = state.get("observation") or {}
+    return {
+        "phase": inspected.get("phase"),
+        "monitorDeadline": state.get("monitor_deadline"),
+        "observedStatus": observation.get("status"),
+        "observedAt": observation.get("checked_at"),
+        "nextObservationAt": state.get("next_observation_at"),
+        "statePath": inspected.get("state_path"),
+        "note": (
+            "This run is also under an explicit recovery watcher whose state lives outside "
+            "run-evidence. phase, deadline and effectiveDeadline above describe the original "
+            "observer only; while this phase is monitoring the run IS being watched."
+        ),
+    }
+
+
+def _recovery_refusal(receipt_path: Path, row: dict) -> dict | None:
+    """Disclose a receipt the recovery path refuses outright, so it is not discovered late.
+
+    Measured on a live queued run: a receipt frozen without a stable kernel ID is refused by
+    run_resume with "Registered Kaggle receipt lacks its stable kernel ID", while the evidence
+    row showed kernelId null and nothing else - so the run read as watchable until the moment
+    recovery was needed. The refusal text is matched exactly, so this discloses what recovery
+    actually refuses and stays silent if that refusal ever changes.
+    """
+    try:
+        import run_resume
+
+        run_resume.inspect_run(receipt_path, account=row.get("account"))
+    except (ImportError, OSError):
+        return None
+    except ValueError as exc:
+        if str(exc) != "Registered Kaggle receipt lacks its stable kernel ID":
+            return None
+        return {
+            "available": False,
+            "note": (
+                "The recovery path refuses this receipt: it carries no stable kernel ID, so no "
+                "recovery watcher can ever be attached to it. If its observer stops, this run "
+                "can only be closed by hand - read the provider log for the exact version, "
+                "settle the declaration and release the pool claim."
+            ),
+        }
+    return None
+
+
 def evidence(competition: str) -> list[dict]:
     entries = []
     for receipt_path in _root(competition).glob("*/receipt.json"):
@@ -197,6 +256,35 @@ def evidence(competition: str) -> list[dict]:
                     row[key] = _read(path)
             row["auditState"] = ("completed" if "reviewDecision" in row else "in_progress" if "audit" in row
                                  else "pending" if row.get("outcome") else "waiting")
+            hold_path = directory / "queue-hold.json"
+            if hold_path.exists():
+                try:
+                    hold = _read(hold_path)
+                except (OSError, ValueError):
+                    hold = None
+                held = hold.get("deadline") if isinstance(hold, dict) else None
+                current = row.get("deadline")
+                if (isinstance(hold, dict) and hold.get("ref") == row.get("ref")
+                        and isinstance(held, (int, float)) and not isinstance(held, bool)
+                        and isinstance(current, (int, float)) and not isinstance(current, bool)
+                        and held > current):
+                    row["queueHoldDeadline"] = held
+                    row["effectiveDeadline"] = held
+                    row["deadlineNote"] = (
+                        "deadline is the original watch deadline written into the push "
+                        "receipt. While the platform held this submission queued, the "
+                        "observer extended its own deadline and recorded each extension "
+                        "in queue-hold.json; effectiveDeadline is that bounded hold. "
+                        "Compare it with the current time: a hold in the past means the "
+                        "watch has ended."
+                    )
+            resume = _resume_state(receipt_path, row)
+            if resume:
+                row["resume"] = resume
+            else:
+                refusal = _recovery_refusal(receipt_path, row)
+                if refusal:
+                    row["recovery"] = refusal
         except (OSError, ValueError):
             continue
         entries.append(row)

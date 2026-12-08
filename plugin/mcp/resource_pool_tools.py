@@ -22,12 +22,13 @@ TOOL_SCHEMAS = [{"name": TOOL_NAME, "description": (
     "per stable provider account. Resolve a saved alias/verified email consistently; never switches "
     "the active account. register records an already-existing external task, not permission to "
     "launch. Unknown claims never expire automatically. Release requires confirmed terminal "
-    "evidence, external confirmation and explicit manual override for a different chat. These "
+    "evidence, external confirmation and explicit manual override for a different chat, and that "
+    "override is refused unless evidence.source is 'manual' as well. These "
     "records are not cloud quota or proof that unregistered external tasks are absent."),
     "inputSchema": {"type": "object", "additionalProperties": False, "properties": {
         "action": {"type": "string", "enum": ["list", "admit", "register", "update", "release"], "default": "list"},
         "provider": {"type": "string", "enum": ["kaggle", "colab"]},
-        "account": {"type": "string", "description": "Saved provider account alias; Colab also accepts a unique verified email or saved profile ID. Both provider/account are required to filter."},
+        "account": {"type": "string", "description": "Saved provider account alias; Colab also accepts a unique verified email or saved profile ID. Both provider/account are required to filter. update and release identify their claim by claim_id and ignore this."},
         "notebook_ref": {"type": "string", "description": "Canonical Kaggle owner/slug or nonsecret Colab notebook/session identifier."},
         "run_id": {"type": "string", "description": "Unique persistent operation ID; cannot be reused even after completion."},
         "run_ref": {"type": "string", "description": "Exact provider version/session ref, bound once; no URL."},
@@ -44,8 +45,13 @@ _ALLOWED = {
     "list": {"provider", "account", "active_only"},
     "admit": {"provider", "account", "notebook_ref", "run_id", "accelerator", "thread_id", "run_ref"},
     "register": {"provider", "account", "notebook_ref", "run_id", "accelerator", "thread_id", "run_ref", "state"},
-    "update": {"claim_id", "state", "thread_id", "run_ref", "evidence", "manual_override"},
-    "release": {"claim_id", "final_state", "thread_id", "evidence", "confirm_external", "manual_override"},
+    # update and release resolve their target by claim_id, so provider/account are accepted
+    # and discarded here: the published schema offers both for every action, and a caller
+    # that follows it must not be refused for an argument this action cannot use.
+    "update": {"claim_id", "state", "thread_id", "run_ref", "evidence", "manual_override",
+               "provider", "account"},
+    "release": {"claim_id", "final_state", "thread_id", "evidence", "confirm_external",
+                "manual_override", "provider", "account"},
 }
 
 

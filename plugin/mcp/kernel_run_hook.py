@@ -19,8 +19,19 @@ from kernel_log_follow import LogFollow
 
 
 TERMINAL = {"complete", "error", "cancelled", "canceled", "cancel_acknowledged"}
-STATUS = re.compile(r'has status ["\'](?:KernelWorkerStatus\.)?(\w+)', re.I)
+STATUS = re.compile(r'has status ["\'](?:KernelWorkerStatus\.)?(in queue|\w+)', re.I)
 NAME = re.compile(r"[A-Za-z0-9_.-]{1,120}")
+
+# A queued submission has not started its run clock, so the watcher deadline - the run
+# timeout plus a grace - must not expire while the platform is still holding it. Without
+# this a submission that waits in the queue longer than its own timeout is abandoned with
+# outcome "unverified" while it is still queued and will still run. The allowance is
+# bounded by the platform maximum run window so a forgotten queue entry cannot keep an
+# observer alive forever.
+QUEUED = {"queued", "pending", "in queue"}
+STARTED = {"running", "starting", "initializing"}
+QUEUE_HOLD_SECONDS = 900
+QUEUE_ALLOWANCE_SECONDS = 43200
 
 
 def _save(path: Path, data: dict) -> None:
@@ -36,6 +47,26 @@ def _save(path: Path, data: dict) -> None:
 
 def _read(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _resolve_kernel_id(ref: str, account: str) -> int | None:
+    """Best effort: the stable kernel id the provider holds for this notebook.
+
+    A first push can answer without one, and run_resume refuses a receipt that has none, so
+    that run could never be recovered. A failed read is not an error here: the receipt keeps
+    the kernelId it was given, which is exactly what happened before this helper existed.
+    """
+    try:
+        import kaggle_server as server
+
+        token = server._push_token(account)
+        if not token:
+            return None
+        metadata = server._kernel_metadata(ref, token, time.monotonic() + 20)
+    except Exception:
+        return None
+    kernel_id = metadata.get("id")
+    return kernel_id if type(kernel_id) is int and kernel_id > 0 else None
 
 
 def _root(competition: str) -> Path:
@@ -65,8 +96,15 @@ def register(competition: str, declaration: str, account: str, submission: dict,
     directory.mkdir(parents=True, exist_ok=True)
     manifest = directory / "receipt.json"
     progress = directory / "progress.json"
+    kernel_id = submission.get("kernelId")
+    if type(kernel_id) is not int or kernel_id <= 0:
+        # A first push can answer without a kernel id, and recovery refuses a receipt that has
+        # none. Resolve it once here, best effort: a failed read leaves the receipt exactly as
+        # it would have been.
+        kernel_id = _resolve_kernel_id(ref, account)
     receipt = {"competition": competition, "declaration": declaration, "account": account, "ref": exact,
-               "kernelId": submission.get("kernelId"), "pushReceipt": submission.get("receiptPath"),
+               "kernelId": kernel_id, "pushReceipt": submission.get("receiptPath"),
+               "pushReceiptArchive": submission.get("archivedReceipt"),
                "acceptedAt": time.time(), "deadline": time.time() + max(300, timeout) + 900}
     # An exclusive claim keeps two callers from owning the same provider version.
     try:
@@ -83,13 +121,14 @@ def register(competition: str, declaration: str, account: str, submission: dict,
         _save(progress, {"phase": phase, "ref": exact})
         if phase != "starting":
             return {"phase": phase, "progressPath": str(progress)}
-        review = {}
-        if review_thread:
-            try:
-                review = _start_review(directory, receipt, review_thread, review_workspace)
-            except (OSError, ValueError) as exc:
-                review = {"started": False, "error": type(exc).__name__}
-            _save(directory / "review-watch.json", review)
+        # The review watch is deliberately NOT bound to the observer's PID. stage_watch already
+        # notices a dead observer from observer-identity.json and drives recover_terminal from
+        # there, so recovery never depended on the PID. Binding it as well stores a
+        # process_identity that turns the observer's death into a terminal
+        # 'watched_process_dead_or_reused' event: an observer that dies while the run is still
+        # queued would close the review as blocked, and the real terminal review would never be
+        # delivered when the run later completes. The spawn block and the failure handling below
+        # are unchanged.
         try:
             with (directory / "owner.log").open("a", encoding="utf-8") as output:
                 child = subprocess.Popen([sys.executable, "-B", __file__, str(directory)],
@@ -99,6 +138,13 @@ def register(competition: str, declaration: str, account: str, submission: dict,
             _save(progress, {"ref": exact, "phase": "observer_error", "outcome": "unverified",
                              "error": type(exc).__name__})
             raise
+        review = {}
+        if review_thread:
+            try:
+                review = _start_review(directory, receipt, review_thread, review_workspace)
+            except (OSError, ValueError) as exc:
+                review = {"started": False, "error": type(exc).__name__}
+            _save(directory / "review-watch.json", review)
     return {"phase": phase, "progressPath": str(progress), "pid": child.pid, "reviewWatch": review}
 
 
@@ -117,9 +163,15 @@ def _start_review(directory: Path, receipt: dict, thread: str, workspace: str | 
         "thread_id": thread, "authorization_receipt": str(authorization), "progress_file": progress,
         "purpose": "independent_run_review",
         "identity": {"path": "ref", "equals": receipt["ref"]}, "interval_seconds": 15,
-        "deadline_seconds": min(43200, max(60, int(receipt["deadline"] - time.time()) + 60)),
+        # The observer now holds its deadline while the platform holds the submission, so the
+        # review watch has to be given the same window or it expires during the queue and the
+        # terminal outcome is never delivered. A queued run keeps publishing progress, so the
+        # stall rule does not fire early, and the terminal rule closes the watch as soon as the
+        # outcome appears - so this widens the upper bound, not the normal lifetime.
+        "deadline_seconds": QUEUE_ALLOWANCE_SECONDS,
         "stalled_seconds": 1800, "max_events": 2,
         "progress_keys": ["phase", "cloudStatus", "logCharacters", "checkedAt"],
+        # No PID binding here on purpose: see the note in register().
         "rules": [{"id": "review-" + outcome, "path": "outcome", "equals": outcome,
                    "event_kind": kind, "terminal": True}
                   for outcome, kind in (("success", "complete"), ("failure", "error"),
@@ -272,6 +324,12 @@ def recover_terminal(progress: Path, expected_ref: str) -> dict | None:
         log_path.write_text(logs, encoding="utf-8")
     else:
         logs = log_path.read_text(encoding="utf-8") if log_path.exists() else ""
+    if status == "complete" and not logs.strip():
+        # No log means no evidence. summarize("") reports no failed stage, so _outcome
+        # would call a cloud-complete run a success, and writing that projection would
+        # freeze the directory: recovering a terminal projection only echoes it. Refuse
+        # instead, so a transient log read failure stays retryable.
+        return None
     summary = summarize(logs)
     state = {**previous, **summary, "phase": "terminal", "cloudStatus": status,
              "outcome": _outcome(status, summary), "streamActive": False, "checkedAt": time.time(),
@@ -281,11 +339,31 @@ def recover_terminal(progress: Path, expected_ref: str) -> dict | None:
     return state
 
 
+def _queued_hold_needed(directory: Path, receipt: dict) -> bool:
+    """True when this directory's own durable record shows the run still queued under watch."""
+    if time.time() < receipt["deadline"]:
+        return False
+    for name in ("queue-hold.json", "progress.json"):
+        try:
+            record = _read(directory / name)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(record, dict) or record.get("ref") != receipt["ref"]:
+            continue
+        if name == "queue-hold.json":
+            return True
+        if record.get("phase") == "watching" and str(record.get("cloudStatus") or "").lower() in QUEUED:
+            return True
+    return False
+
+
 def observe(directory: Path) -> None:
     import kaggle_server as server
     from stage_watch import process_identity
 
     receipt = _read(directory / "receipt.json")
+    # Read the durable queue evidence before publish() overwrites progress.json below.
+    resume_hold = _queued_hold_needed(directory, receipt)
     owner = process_identity(os.getpid())
     if owner and owner.get("status") == "live":
         _save(directory / "observer-identity.json", {**owner, "ref": receipt["ref"]})
@@ -311,6 +389,27 @@ def observe(directory: Path) -> None:
         next_status = 0.0
         phase = "watching"
         misses = 0
+        accepted_at = receipt.get("acceptedAt")
+        run_timeout = (max(300, int(receipt["deadline"] - accepted_at - 900))
+                       if type(accepted_at) in (int, float) else None)
+        queue_allowance_end = (accepted_at + QUEUE_ALLOWANCE_SECONDS
+                               if run_timeout is not None else receipt["deadline"])
+        started = False
+        confirmed_queue = resume_hold
+        if resume_hold:
+            # The queue hold only ever lived in the previous observer's memory, so a receipt
+            # whose deadline has passed ends this loop before the first status poll and the run
+            # is frozen as unverified while the platform is still holding it. Re-establish the
+            # same bounded hold when this directory's own record says the run was still being
+            # watched in the queue; the first poll below confirms it against the provider.
+            held = min(time.time() + QUEUE_HOLD_SECONDS, queue_allowance_end)
+            if held > receipt["deadline"]:
+                receipt["deadline"] = held
+                # Persist it now: publish() below rewrites progress.json with the status this
+                # process has not polled yet, so the record that justified the hold would
+                # otherwise disappear before the first poll confirms it.
+                _save(directory / "queue-hold.json",
+                      {"ref": receipt["ref"], "deadline": held, "at": time.time(), "resumed": True})
         while time.time() < receipt["deadline"]:
             snapshot, active = follow.read()
             if snapshot != logs and (not logs or snapshot.startswith(logs)):
@@ -324,6 +423,22 @@ def observe(directory: Path) -> None:
                 misses = 0 if match else misses + 1
                 status = match[1].lower() if match else "unknown"
                 next_status = time.monotonic() + 180
+                if status in QUEUED and not started:
+                    confirmed_queue = True
+                    held = min(time.time() + QUEUE_HOLD_SECONDS, queue_allowance_end)
+                    if held > receipt["deadline"]:
+                        receipt["deadline"] = held
+                        _save(directory / "queue-hold.json",
+                              {"ref": receipt["ref"], "deadline": held, "at": time.time()})
+                elif status in STARTED and not started:
+                    started = True
+                    confirmed_queue = False
+                    # The stream endpoint answers 500 while the platform holds the submission,
+                    # so the reconnect budget is normally spent before the run prints a line.
+                    # Starting the run is the one moment that deserves a fresh budget.
+                    follow.renew()
+                    if run_timeout is not None:
+                        receipt["deadline"] = max(receipt["deadline"], time.time() + run_timeout + 900)
                 if status in TERMINAL:
                     code, final, _ = server.run_kaggle(["kernels", "logs", receipt["ref"]],
                                                        receipt["account"])
@@ -331,11 +446,20 @@ def observe(directory: Path) -> None:
                         (directory / "terminal.log").write_text(final, encoding="utf-8")
                         logs = _plain_log(final)
                         summary = summarize(logs)
-                    log_path.write_text(logs, encoding="utf-8")
-                    phase = "terminal"
-                    outcome = _outcome(status, summary)
-                    break
-                if misses == 3:
+                    if status != "complete" or logs.strip():
+                        if logs.strip():
+                            log_path.write_text(logs, encoding="utf-8")
+                        phase = "terminal"
+                        outcome = _outcome(status, summary)
+                        break
+                    # No log means no evidence: summarize("") reports no failed stage, so
+                    # _outcome would call a cloud-complete run a success and freeze that
+                    # projection. Keep watching so the next status poll retries - the same
+                    # rule the recovery path already applies.
+                # A queued run has no evidence to gather, so three unreadable statuses say
+                # nothing about the run and must not abandon it; the deadline still bounds the
+                # wait. Once the run has started, three misses still end the watch.
+                if misses >= 3 and not confirmed_queue:
                     phase = "observer_error"
                     outcome = "unverified"
                     break

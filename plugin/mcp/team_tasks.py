@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import time
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -114,10 +115,21 @@ def _atomic(path: Path, data: Any) -> None:
 @contextmanager
 def _lock(path: Path):
     path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        descriptor = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    except FileExistsError as exc:
-        raise RevisionConflict("ledger busy; read again before retrying") from exc
+    # A lock another writer holds stays an immediate busy signal. Only the hand-off window, where
+    # Windows answers an exclusive create with access denied while the previous holder's lock
+    # file is still marked for deletion, is worth waiting out; a ledger directory that is never
+    # writable still surfaces as PermissionError rather than as a busy ledger.
+    deadline = time.monotonic() + 1.0
+    while True:
+        try:
+            descriptor = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            break
+        except FileExistsError as exc:
+            raise RevisionConflict("ledger busy; read again before retrying") from exc
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.01)
     try:
         yield
     finally:

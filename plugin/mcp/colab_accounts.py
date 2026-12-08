@@ -61,13 +61,25 @@ def _transaction() -> Iterator[dict]:
         root.mkdir(parents=True, exist_ok=True)
         lock = root / "accounts.lock"
         limit = time.monotonic() + 5
+        saw_exists = False
         while True:
             try:
                 descriptor = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
                 break
             except FileExistsError:
+                saw_exists = True
                 if time.monotonic() >= limit:
                     raise AccountError("Colab account metadata is locked; inspect before retrying")
+                time.sleep(0.025)
+            except PermissionError:
+                # Windows reports an exclusive create against a lock file the previous holder has
+                # only just removed as access denied rather than "already exists", so retry it
+                # like any other contention; at the limit a store never seen as contended
+                # surfaces the permission failure itself instead of a locked error.
+                if time.monotonic() >= limit:
+                    if saw_exists:
+                        raise AccountError("Colab account metadata is locked; inspect before retrying")
+                    raise
                 time.sleep(0.025)
         try:
             os.close(descriptor)

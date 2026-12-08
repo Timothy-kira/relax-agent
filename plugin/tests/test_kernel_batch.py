@@ -144,7 +144,8 @@ class KernelBatchTests(unittest.TestCase):
     def test_named_gpu_readback_distinguishes_device_shape_and_class(self):
         import io
         for machine_shape, expected in [("NvidiaL4", "match"), ("NvidiaTeslaT4", "MISMATCH"), ("", "unknown")]:
-            row = {"ref": "beta_user/cpu-test", "enableGpu": True, "machineShape": machine_shape}
+            row = {"ref": "beta_user/cpu-test", "enableGpu": True, "machineShape": machine_shape,
+                   "kernelType": "notebook", "language": "python"}
             with self.subTest(shape=machine_shape), patch.object(server.urllib.request, "urlopen") as request:
                 request.return_value.__enter__.return_value = io.BytesIO(json.dumps([row]).encode())
                 verification = server._verify_accelerator(row["ref"], "NvidiaL4", "beta")
@@ -288,7 +289,8 @@ class KernelBatchTests(unittest.TestCase):
         live.assert_called_once_with("beta_user/cpu-test", "beta")
 
     def test_live_accelerator_reads_named_credential(self):
-        response = types.SimpleNamespace(read=lambda: b'[{"ref":"beta_user/cpu-test","enableGpu":false}]')
+        response = types.SimpleNamespace(read=lambda: b'[{"ref":"beta_user/cpu-test","enableGpu":false,'
+                                                 b'"kernelType":"notebook","language":"python"}]')
         response.__enter__ = lambda self: self
         response.__exit__ = lambda *args: None
         # MagicMock supplies the context-manager methods which SimpleNamespace does not.
@@ -297,6 +299,23 @@ class KernelBatchTests(unittest.TestCase):
             self.assertEqual(server._live_accelerator("beta_user/cpu-test", "beta"), "none")
         sent = request.call_args.args[0]
         self.assertEqual(sent.get_header("Authorization"), "Bearer FIXTURE_BETA_SECRET")
+
+    def test_unpopulated_list_row_is_not_read_as_a_cpu_kernel(self):
+        # kernels/list can answer with a summary row whose settings block was never populated.
+        # Reading its enableGpu default reported 'none' for a notebook that was on a T4, and the
+        # caller then acted on a MISMATCH that no observation supported. Such a row must fall
+        # through to the typed record; this test is what stops that guard being deleted to make
+        # the suite green.
+        response = types.SimpleNamespace(read=lambda: b'[{"ref":"beta_user/cpu-test","enableGpu":false}]')
+        response.__enter__ = lambda self: self
+        response.__exit__ = lambda *args: None
+        with patch.object(server.urllib.request, "urlopen") as request:
+            request.return_value.__enter__.return_value = response
+            with patch.object(server, "_record_accelerator",
+                              return_value="machine:NvidiaTeslaT4") as record:
+                actual = server._live_accelerator("beta_user/cpu-test", "beta")
+        self.assertEqual(actual, "machine:NvidiaTeslaT4")
+        record.assert_called_once_with("beta_user/cpu-test", "beta", prefer_shape=False)
 
     def test_parallel_cold_cli_probe_is_initialized_once(self):
         started, release = threading.Event(), threading.Event()

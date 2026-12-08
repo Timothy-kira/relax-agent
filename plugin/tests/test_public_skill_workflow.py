@@ -44,7 +44,8 @@ class PublicWorkflowTests(unittest.TestCase):
     def test_real_kaggle_observer_entry_refreshes_metadata_and_finishes_original_observation(self):
         self.backend(); directory = Path(self.folder.name) / 'observer'; directory.mkdir()
         hook._save(directory / 'receipt.json', {'ref': 'owner/notebook/7', 'account': 'alias',
-            'deadline': time.time() + 100, 'declaration': 'decl', 'competition': 'workflow-test'})
+            'acceptedAt': time.time(), 'deadline': time.time() + 100,
+            'declaration': 'decl', 'competition': 'workflow-test'})
         follow = mock.Mock(); follow.read.return_value = ('', True)
         result_log = json.dumps([{'data': 'KAGGLE_RESULT {"outcome":"success","metrics":{}}\n'}])
         with mock.patch.object(hook, 'LogFollow', return_value=follow):
@@ -120,7 +121,8 @@ class PublicWorkflowTests(unittest.TestCase):
     def test_observer_already_follows_logs_and_continues_after_real_refresh_timeout(self):
         self.backend(); directory = Path(self.folder.name) / 'bounded-observer'; directory.mkdir()
         hook._save(directory / 'receipt.json', {'ref': 'owner/notebook/7', 'account': 'alias',
-            'deadline': time.time() + 100, 'declaration': 'decl', 'competition': 'workflow-test'})
+            'acceptedAt': time.time(), 'deadline': time.time() + 100,
+            'declaration': 'decl', 'competition': 'workflow-test'})
         follow = mock.Mock(); follow.read.return_value = ('', True); children = []
         result_log = json.dumps([{'data': 'KAGGLE_RESULT {"outcome":"success","metrics":{}}\n'}])
         with mock.patch.object(public, 'AUTO_REFRESH_SECONDS', .2):

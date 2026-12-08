@@ -340,6 +340,45 @@ def _kernel_logs(ref: str, directory: str, account: str) -> dict:
                 pass
 
 
+def _accelerator_fields(row: dict, *, prefer_shape: bool = False) -> str:
+    """The accelerator a kernel record asks for: gpu / tpu / none / machine:<shape>.
+
+    A CPU kernel's record carries the literal string "None" in machineShape, which is not
+    a machine shape; reading it as one reported machine:None for every CPU notebook.
+    """
+    shape = (row.get("machineShape") or "").strip()
+    if shape.lower() == "none":
+        shape = ""
+    if prefer_shape and shape.lower().startswith("nvidia"):
+        return f"machine:{shape}"
+    if row.get("enableGpu"):
+        return "gpu"
+    if row.get("enableTpu"):
+        return "tpu"
+    return f"machine:{shape}" if shape else "none"
+
+
+def _record_accelerator(ref: str, account: str = "", *, prefer_shape: bool = False) -> Optional[str]:
+    """The accelerator on the kernel's own typed record, or None when it cannot be read.
+
+    kernels/list answers with a summary row whose settings block is often never populated,
+    and an unpopulated row must not be read as 'none'. The typed GetKernel endpoint answers
+    with the record itself - enableGpu / enableTpu / machineShape filled in - so it is the
+    reading that survives when the list row does not carry one. Every failure here is 'not
+    known', which is what the caller already handles; a record read is one HTTP call.
+    """
+    token, _src = credentials.token_for(account) if account else credentials.resolve_token()
+    if not token or "/" not in ref:
+        return None
+    try:
+        row = _kernel_metadata(ref, token, time.monotonic() + 30)
+    except Exception:
+        return None
+    if not any(field in row for field in ("enableGpu", "enableTpu", "machineShape")):
+        return None
+    return _accelerator_fields(row, prefer_shape=prefer_shape)
+
+
 def _live_accelerator(ref: str, account: str = "", *, prefer_shape: bool = False) -> Optional[str]:
     """Read a pushed kernel's real accelerator from the Kaggle API.
 
@@ -364,20 +403,23 @@ def _live_accelerator(ref: str, account: str = "", *, prefer_shape: bool = False
         with urllib.request.urlopen(req, timeout=30) as resp:
             data = json.loads(resp.read().decode("utf-8"))
     except Exception:
-        return None
+        data = None
     rows = data if isinstance(data, list) else [data]
     for row in rows:
         if not isinstance(row, dict) or row.get("ref") != ref:
             continue
-        shape = (row.get("machineShape") or "").strip()
-        if prefer_shape and shape.lower().startswith("nvidia"):
-            return f"machine:{shape}"
-        if row.get("enableGpu"):
-            return "gpu"
-        if row.get("enableTpu"):
-            return "tpu"
-        return f"machine:{shape}" if shape else "none"
-    return None
+        # kernels/list can answer with a summary row whose settings block was never
+        # populated: a python notebook comes back with kernelType "" and language "", a
+        # private one with isPrivate false, and a versioned one with currentVersionNumber
+        # 0. On such a row enableGpu holds the field default rather than the accelerator
+        # of the run, so reading it reports none for a notebook that is on a T4, and the
+        # caller then acts on a MISMATCH that no observation supports. The fields no real
+        # row can leave empty are the detector; when they are empty the accelerator is not
+        # known, and not known must not be reported as none.
+        if not (row.get("kernelType") or "").strip() and not (row.get("language") or "").strip():
+            break
+        return _accelerator_fields(row, prefer_shape=prefer_shape)
+    return _record_accelerator(ref, account, prefer_shape=prefer_shape)
 
 
 # ------------------------------------------------------------------------- is a version already running
@@ -802,6 +844,25 @@ def _saved_push_account(account: str) -> str:
     return ""
 
 
+def _recipe_ref_note(nodes: dict, declaration: str, actual_ref: str) -> str:
+    """Say so when a declaration names a different notebook than the one being pushed.
+
+    The launch guard checks task ownership, not which notebook a declaration claimed, so a
+    declaration can name one ref while the run lands on another. That is legitimate when the
+    work moves to an account that has quota, so this records the fact instead of refusing -
+    but the evidence has to cite the ref that actually ran, and a reader who trusts the
+    declared one would look at the wrong run.
+    """
+    try:
+        declared = str(((nodes.get(declaration) or {}).get("recipe") or {}).get("ref") or "").strip()
+    except AttributeError:
+        return ""
+    if not declared or not actual_ref or declared.lower() == actual_ref.lower():
+        return ""
+    return ("declared recipe.ref %r is not the notebook being pushed (%r); the run evidence "
+            "records the ref that actually ran, so cite that one" % (declared, actual_ref))
+
+
 def _guarded_push(folder: str, account: str, label: str, cmd: list[str], force: bool, *,
                   accelerator_audit: Optional[dict] = None, thread_id: str = "") -> dict:
     """Hold the local lock from evidence collection through push and persist ambiguity."""
@@ -942,7 +1003,8 @@ def _guarded_push(folder: str, account: str, label: str, cmd: list[str], force: 
             effective_code = code or (0 if submission["submissionStatus"] == "submitted" else 3)
             result = text_response(" ".join(cmd), effective_code, out, err)
             result["structuredContent"] = dict(submission, accelerator=accelerator_audit,
-                                               receiptPath=receipt_path, warnings=warnings)
+                                               receiptPath=receipt_path, warnings=warnings,
+                                               archivedReceipt=receipt.get("archivedReceipt") or "")
             if pool_reservation is not None:
                 result["structuredContent"]["resourcePoolClaim"] = pool_reservation.claim
             result["content"][0]["text"] += "\nsubmission: " + json.dumps(result["structuredContent"], ensure_ascii=True)
@@ -1008,9 +1070,45 @@ def _push_submission(code: int, out: str, input_ref: str, kernel_id: Optional[in
     return result
 
 
+def _archive_push_receipt(path: str, receipt: dict) -> str:
+    """Immutable per-version copy of a push receipt; empty when there is no version to key it by.
+
+    The ref-scoped receipt is deliberately overwritten on every push, because the next push
+    reconciles against it. Run evidence, however, cites that path - so the bytes an archived
+    run pointed at can be replaced by those of a later version. This keeps one copy per
+    version in push-guards/archive/, which no reader globs, so a citation stays resolvable.
+    """
+    version = receipt.get("receiptVersion")
+    if type(version) is not int or version < 1:
+        return ""
+    directory = os.path.join(os.path.dirname(path), "archive")
+    os.makedirs(directory, exist_ok=True)
+    target = os.path.join(directory, os.path.basename(path)[:-len(".json")] + "-v%d.json" % version)
+    if os.path.exists(target):
+        with open(target, encoding="utf-8") as handle:
+            existing = json.load(handle)
+        if (isinstance(existing, dict) and existing.get("receiptVersion") == version
+                and existing.get("metadataSha256") == receipt.get("metadataSha256")
+                and existing.get("kernelId") == receipt.get("kernelId")):
+            return target
+        raise ValueError("the archive slot for this version already holds a different receipt")
+    _write_push_receipt(target, receipt)
+    return target
+
+
 def _record_push_submission(path: str, receipt: dict) -> list[str]:
     """Keep the input alias and canonical receipt without misreporting a successful push."""
     warnings = []
+    archived = ""
+    try:
+        archived = _archive_push_receipt(path, receipt)
+    except (OSError, ValueError):
+        warnings.append("Could not archive the push receipt of this version; the ref-scoped "
+                        "receipt was still updated, so an archived citation of it may not match.")
+    if archived:
+        receipt["archivedReceipt"] = archived
+    elif type(receipt.get("receiptVersion")) is int and receipt["receiptVersion"] >= 1:
+        receipt["archiveUnavailable"] = True
     try:
         _write_push_receipt(path, receipt)
     except OSError:
@@ -1161,7 +1259,7 @@ TOOLS: list[dict[str, Any]] = [
                 "batch_id": {"type": "string", "description": "Fresh local batch id for launch; existing id for status."},
                 "max_parallel": {"type": "integer", "minimum": 1, "maximum": 4, "default": 2,
                     "description": "Concurrent submission requests; does not cap the number of running cloud notebooks."},
-                "expected_plan_sha256": {"type": "string", "description": "Exact SHA256 returned by plan, required for launch."},
+                "expected_plan_sha256": {"type": "string", "description": "Exact SHA256 returned by plan, required for launch. Launch recomputes the plan from the launch arguments, so every argument must be identical to the plan call; adding or changing one, including thread_id, invalidates the hash and submits nothing."},
                 "review_thread_id": {"type": "string", "description": "Current chat ID, only when the user authorizes automated review here."},
                 "review_workspace": {"type": "string", "description": "Absolute workspace of the MiniMax session authorized to receive review events."},
                 "jobs": {
@@ -1981,7 +2079,10 @@ TOOLS: list[dict[str, Any]] = [
                         "\"parent\":0.31,\"result\":0.35,\"delta\":0.04},\"verdict\":\"keep\","
                         "\"reason\":\"...\"}. kind='experiment' needs: parent, change (one line, "
                         "no 'and'), hypothesis, metric{name,parent,result,delta}, verdict, "
-                        "reason, artifacts. kind='research' needs: parent, question, targets (a "
+                        "reason, artifacts - except a declaration that was replaced before it "
+                        "ran, which is settled with verdict='superseded' and supersededBy=<the "
+                        "concluded node that answered it> instead of a metric. kind='research' "
+                        "needs: parent, question, targets (a "
                         "list of forum/code/web/paper/model/dataset/rules/leaderboard), verdict, "
                         "reason, opens (what this makes possible for a later experiment). "
                         "declare/settle also take expect={direction:'up'|'down',atLeast:0.02} - "
@@ -2324,7 +2425,7 @@ def _replay_worlds(doc: dict[str, Any], rounds: Any = None) -> list[dict[str, An
     return pool
 
 
-SERVER_INFO = {"name": "relax-agent", "version": "1.39.12"}
+SERVER_INFO = {"name": "relax-agent", "version": "1.39.13"}
 
 # The MCP client's clientInfo from initialize: which harness is calling (Claude Code, MiniMax
 # Code, ...). Recorded on every tree node as its host, next to the model the caller names.
@@ -2598,7 +2699,9 @@ def _verify_accelerator(ref: str, expected: str, account: str = "") -> dict[str,
         "expected": want,
         "verdict": verdict,
         "readsAs": (
-            "the notebook is on the accelerator it was launched for"
+            "the notebook's own record requests the accelerator it was launched for; a "
+            "record is the setting that was pushed, so for a queued or starting run this is "
+            "not yet proof that a machine was assigned"
             if verdict == "match" else
             "the record says a different accelerator; this is NOT evidence that the run is not "
             "running, and it is not a reason to launch a second version"
@@ -2795,6 +2898,12 @@ def _tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             notes.append(
                 f"account: {_account} (this launch only; the active account is unchanged)"
             )
+        try:
+            _ref_note = _recipe_ref_note(_nodes, _declares, _push_ref(folder, _account))
+        except (OSError, ValueError, credentials.AccountError):
+            _ref_note = ""
+        if _ref_note:
+            notes.append(_ref_note)
         # The accelerator must be in the metadata: the CLI flag alone is silently ignored.
         _accelerator_audit = None
         if args.get("accelerator"):
@@ -3854,6 +3963,8 @@ def _tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 + (f"  ({efc['wastedFraction']:.0%} of raw bought nothing)"
                    if isinstance(efc.get("wastedFraction"), (int, float)) else "")
             )
+            if efc.get("costDataIncomplete"):
+                lines.append("  " + (efc.get("costNote") or "cost data is incomplete"))
             for name, flags in sorted((efc.get("perCriterion") or {}).items()):
                 lines.append(f"    {name}: " + ", ".join(
                     f"{k}={v}" for k, v in flags.items() if v))
@@ -4225,6 +4336,24 @@ def _tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 f"policy:   deployed={st['deployedPolicy'] or '(none)'}   "
                 f"registered={', '.join(st['policies']) or '(none)'}",
             ]
+            overlap = int(st.get("keptResearch") or 0)
+            outside = int(st.get("outsideThree") or 0)
+            if overlap:
+                lines.append(
+                    "           kept counts every node with verdict=keep "
+                    f"({st.get('keptExperiments')} experiment + {overlap} research); "
+                    f"research counts kind=research, so kept and research overlap by "
+                    f"{overlap} and the three numbers are not a partition of the node "
+                    "count.")
+                lines.append(
+                    "           report()'s KEPT is narrower: kind=experiment with "
+                    f"verdict=keep ({st.get('keptExperiments')}).")
+            if outside:
+                lines.append(
+                    f"           {outside} node(s) are in none of the three: "
+                    f"{st.get('outsideUnsettled')} unsettled, "
+                    f"{st.get('outsideInconclusive')} inconclusive, "
+                    f"{st.get('outsideSuperseded')} superseded.")
             anchor = st.get("anchor") or {}
             lines.append(
                 "anchor:   "
@@ -4248,6 +4377,9 @@ def _tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
                     f"compute:  raw={efc['rawQuotaHours']}h  effective={efc['effectiveQuotaHours']}h  "
                     + (f"wasted={frac:.0%}" if isinstance(frac, (int, float)) else "wasted=n/a")
                 )
+                if efc.get("costDataIncomplete"):
+                    lines.append("          " + (efc.get("costNote")
+                                                      or "cost data is incomplete"))
             if st.get("failureLayers"):
                 lines.append("failures: " + ", ".join(
                     f"{k}={v}" for k, v in sorted(st["failureLayers"].items())))
@@ -4290,6 +4422,8 @@ def _tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 "",
                 f"KEPT ({len(rep.get('kept') or [])}):",
             ]
+            if rep.get("costDataIncomplete"):
+                lines.insert(2, "  " + (rep.get("costNote") or "cost data is incomplete"))
             for e in (rep.get("kept") or []):
                 lines.append(f"  {e['id']}: {e.get('change')}  "
                              f"delta={e.get('delta')}  -> {e.get('reason')}")
@@ -4529,6 +4663,8 @@ def _tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 f"  predictions met   {s.get('confirmedExpectations')}",
                 f"  predictions missed {s.get('refutedOrPartialExpectations')}",
             ]
+            if s.get("costDataIncomplete"):
+                lines.insert(6, "  " + (s.get("costNote") or "cost data is incomplete"))
             if s.get("best"):
                 b = s["best"]
                 lines.append(
@@ -5210,7 +5346,12 @@ def _tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
                      "by kind: " + (", ".join(f"{k}={v}" for k, v in s["byKind"].items()) or "(none)"),
                      "by licence: " + (", ".join(f"{k}={v}" for k, v in s["byLicence"].items()) or "(none)"),
                      f"missing licence: {s['missingLicence']}",
-                     f"no stored extract: {s['withoutExtract']}", "", s["note"]]
+                     f"no stored extract: {s['withoutExtract']}", ""]
+            if s.get("blankLicence"):
+                lines.append(f"  of those, {s['blankLicence']} have a blank licence field")
+            if s.get("missingLicenceNote"):
+                lines.append("  " + s["missingLicenceNote"])
+            lines += ["", s["note"]]
             return text_response("kaggle_sources stats", 0, "\n".join(lines), "")
 
         return text_response(

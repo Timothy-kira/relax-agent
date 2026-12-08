@@ -152,12 +152,15 @@ def _locked(*, write: bool, timeout: float = 5) -> Iterator[dict]:
     token = uuid.uuid4().hex
     owned = False
     lock = home_dir() / 'claims.lock'
+    saw_exists = False
     try:
         root = home_dir()
         root.mkdir(parents=True, exist_ok=True)
         while True:
+            created = False
             try:
                 descriptor = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                created = True
                 owned = True
                 with os.fdopen(descriptor, 'w', encoding='utf-8') as stream:
                     json.dump({'pid': os.getpid(), 'nonce': token}, stream)
@@ -165,9 +168,23 @@ def _locked(*, write: bool, timeout: float = 5) -> Iterator[dict]:
                     os.fsync(stream.fileno())
                 break
             except FileExistsError:
+                saw_exists = True
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise PoolBusyError('Resource registry file lock timed out; stale locks require explicit inspection')
+                time.sleep(min(.025, remaining))
+            except PermissionError:
+                if created:
+                    raise
+                # Windows reports an exclusive create against a lock file the previous holder has
+                # only just removed as access denied rather than "already exists", so retry it
+                # like any other contention; at the deadline a registry never seen as contended
+                # surfaces the permission failure itself instead of a busy error.
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    if saw_exists:
+                        raise PoolBusyError('Resource registry file lock timed out; stale locks require explicit inspection')
+                    raise
                 time.sleep(min(.025, remaining))
         data = _read()
         yield data

@@ -598,6 +598,11 @@ def load(competition: str) -> dict[str, Any]:
         data["competitionKeys"].append(_slug(competition))
     if isinstance(stored.get("anchor"), dict):
         data["anchor"] = {**data["anchor"], **stored["anchor"]}
+    # The ruler is document state in exactly the way the anchor is, and it was the
+    # one key missing from this list: a calibration written by calibrate read back as
+    # an empty dict and the next save wrote the empty ruler over it.
+    if isinstance(stored.get("ruler"), dict):
+        data["ruler"] = {**data["ruler"], **stored["ruler"]}
     if isinstance(stored.get("tree"), dict):
         inner = stored["tree"]
         data["tree"] = {
@@ -657,13 +662,17 @@ def tree_lock(competition: str):
         return
     os.makedirs(os.path.dirname(path), exist_ok=True)
     deadline = time.time() + LOCK_WAIT_SECONDS
+    saw_exists = False
     while True:
+        created = False
         try:
             fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            created = True
             os.write(fd, f"{os.getpid()} {time.time():.3f}".encode("ascii"))
             os.close(fd)
             break
         except FileExistsError:
+            saw_exists = True
             try:
                 age = time.time() - os.path.getmtime(path)
             except OSError:
@@ -675,6 +684,19 @@ def tree_lock(competition: str):
             if time.time() > deadline:
                 raise TimeoutError(f"the tree is being written by another agent and its lock "
                                    f"was not released in {LOCK_WAIT_SECONDS:.0f}s: {path}")
+            time.sleep(0.05)
+        except PermissionError:
+            if created:
+                raise
+            # Windows reports an exclusive create against a lock file the previous holder has
+            # only just removed as access denied rather than "already exists", so retry it like
+            # any other contention; at the deadline a tree never seen as contended surfaces the
+            # permission failure itself instead of a lock timeout.
+            if time.time() > deadline:
+                if saw_exists:
+                    raise TimeoutError(f"the tree is being written by another agent and its lock "
+                                       f"was not released in {LOCK_WAIT_SECONDS:.0f}s: {path}")
+                raise
             time.sleep(0.05)
     _held_locks[path] = 1
     try:
@@ -1987,10 +2009,35 @@ def validate(tree: dict[str, Any]) -> list[str]:
             # A declaration states what is about to be run, not what came back, so it owes no
             # metric and no verdict. What it still owes is the same identity every experiment
             # owes — a single change, a hypothesis, and an operator to attribute it to later.
-            required = ("change", "hypothesis") if is_planned(node) else EXPERIMENT_REQUIRED
+            # A superseded result is the one conclusion that has no number: the declaration
+            # was replaced before it ran, so there is nothing to measure. It still has to
+            # name the node that replaced it, or "superseded" would be a way to drop a
+            # declaration while leaving no trail back to the work that answered it.
+            superseded = (verdict == "superseded" and not is_planned(node)
+                          and ("supersededBy" in node or node.get("metric") is None))
+            if is_planned(node):
+                required = ("change", "hypothesis")
+            elif superseded:
+                required = ("change", "hypothesis", "verdict")
+            else:
+                required = EXPERIMENT_REQUIRED
             for field in required:
                 if field not in node:
                     problems.append(f"{where}: experiment missing required field '{field}'")
+            if superseded:
+                replaced_by = node.get("supersededBy")
+                if not isinstance(replaced_by, str) or replaced_by not in nodes or replaced_by == nid:
+                    problems.append(
+                        f"{where}: a superseded result must name the node that replaced it in "
+                        "'supersededBy'. Without it the declaration leaves the pending list "
+                        "with nothing pointing at the work that answered it."
+                    )
+                elif not isinstance(nodes[replaced_by], dict) or nodes[replaced_by].get("verdict") not in (
+                        "keep", "revert", "inconclusive"):
+                    problems.append(
+                        f"{where}: supersededBy {replaced_by!r} carries no verdict, so nothing "
+                        "concluded replaced this declaration."
+                    )
             for field in SEARCH_REQUIRED:
                 if field not in node:
                     problems.append(
@@ -2754,6 +2801,15 @@ def consider(competition: str, change: str, hypothesis: str = "",
             "the tree cannot score or attribute it. A node is worth it only when the result "
             "would change what you do next."), None
 
+    # calibrate needs at least three measured repeats of one configuration, so while the ruler
+    # is uncalibrated a repeat of a kept arm is that measurement, not a re-derivation. The
+    # verdict stays already_known - only the instruction that forbade the repeat goes.
+    _ruler = tree.get("ruler") or {}
+    if verdict == "already_known" and not _ruler:
+        why += (" The ruler is NOT CALIBRATED: calibrate needs at least three measured repeats "
+                "of one configuration, so repeating this arm with factorsIntent=repeat is "
+                "that measurement rather than a re-derivation. Say so in the reason on the node.")
+
     if elsewhere_refuted is not None:
         note = (f"{elsewhere_refuted['id']} was reverted on "
                 f"{elsewhere_refuted['notComparableBecause']}, and that finding is not a veto "
@@ -2765,6 +2821,7 @@ def consider(competition: str, change: str, hypothesis: str = "",
         "ok": True, "verdict": verdict, "why": why, "match": node,
         "matches": matches[:5],
         "worthANode": verdict == "worth_declaring",
+        "rulerCalibrated": bool(_ruler),
         "base": base_id,
         "branch": line or None,
         "inFlight": sorted(inflight_ids),
@@ -2959,6 +3016,7 @@ def summarise_branch(nodes: dict[str, Any], ids: list[str]) -> dict[str, Any]:
                       if ((nodes.get(nid) or {}).get("expectation") or {}).get("verdict")
                       in ("refuted", "partial")]
     quota = 0.0
+    without_cost = 0
     for nid in ids:
         cost = (nodes.get(nid) or {}).get("cost")
         if isinstance(cost, dict):
@@ -2966,11 +3024,29 @@ def summarise_branch(nodes: dict[str, Any], ids: list[str]) -> dict[str, Any]:
                 quota += float(cost.get("quotaHours") or 0.0)
             except (TypeError, ValueError):
                 pass
+        hours = cost.get("quotaHours") if isinstance(cost, dict) else None
+        if isinstance(hours, bool) or isinstance(hours, (int, float)):
+            continue
+        if isinstance(hours, str):
+            try:
+                float(hours)
+                continue
+            except ValueError:
+                pass
+        without_cost += 1
     return {
         "nodes": len(ids),
         "experiments": len(experiments),
         "refuted": len(refuted),
         "quotaHours": round(quota, 3),
+        "nodesWithoutCost": without_cost,
+        "costDataIncomplete": bool(without_cost),
+        "costNote": (
+            f"{without_cost} of {len(ids)} node(s) on this line carry no cost record, so "
+            "the hours above count only the nodes that do: an unmeasured node is "
+            "unknown, not zero."
+            if without_cost else ""
+        ),
         "best": ({"id": best[1], "change": best[2].get("change"),
                   "metric": best[3].get("name"), "result": best[3].get("result"),
                   "delta": best[3].get("delta")} if best else None),
@@ -3441,6 +3517,7 @@ def plan_prompt(competition: str) -> str:
     nodes = _current(tree).get("nodes") or {}
     base_id = (_current(tree).get("base") or {}).get("id")
     kept, refuted_rows, research_rows, work_rows = [], [], [], []
+    kept_research = 0
     inflight = []
     for nid, n in nodes.items():
         if not isinstance(n, dict):
@@ -3467,6 +3544,8 @@ def plan_prompt(competition: str) -> str:
             )
         elif n.get("verdict") == "keep":
             kept.append(f"{nid}: {n.get('change') or n.get('question')} ({n.get('reason')})")
+            if n.get("kind") == "research":
+                kept_research += 1
 
     lines = [
         f"tree: {tree['path']}",
@@ -3476,6 +3555,11 @@ def plan_prompt(competition: str) -> str:
         "KEPT (do not re-derive, and do not repeat):",
     ]
     lines += [f"  {k}" for k in kept] or ["  (none)"]
+    if kept_research:
+        lines.append(
+            f"  ({kept_research} of these are research node(s) with verdict=keep, so they "
+            f"also appear under RESEARCH NODES below; report()'s KEPT counts only the "
+            f"{len(kept) - kept_research} experiment node(s))")
     lines += ["", "UNSETTLED DECLARATIONS (execution is not implied; inspect receipts before settling):"]
     lines += [f"  {i}" for i in inflight] or ["  (none)"]
     lines += ["", "REFUTED (never run again - this is the whole point of the tree):"]
@@ -3965,9 +4049,11 @@ def experience_board(tree: dict[str, Any]) -> dict[str, Any]:
         if node.get("kind") == "experiment" and fam:
             entry = families.setdefault(fam, {
                 "family": fam, "nodes": 0, "best": None, "bestNode": None,
-                "operators": [], "kept": 0, "refuted": 0,
+                "operators": [], "kept": 0, "refuted": 0, "declarations": 0,
             })
             entry["nodes"] += 1
+            if is_planned(node):
+                entry["declarations"] += 1
             if node.get("operator"):
                 entry["operators"].append(node["operator"])
             if node.get("verdict") == "keep":
@@ -3993,6 +4079,12 @@ def experience_board(tree: dict[str, Any]) -> dict[str, Any]:
         "ok": True,
         "families": ranked_families,
         "familyCount": len(families),
+        "familyNote": (
+            "a family's nodes count includes its declarations: an announced experiment "
+            "carries no metric and no verdict, so it cannot move best, kept, refuted or "
+            "operatorGain. declarations says how many of the nodes are announcements "
+            "rather than results."
+        ),
         "refutedByFamily": failures,
         "expectations": _expectation_tally(nodes),
         "criterionRoles": _criterion_role_summary(nodes),
@@ -4019,10 +4111,14 @@ def _efc_summary(nodes: dict[str, Any]) -> dict[str, Any]:
     thing that makes the number worth computing.
     """
     raw = eff = 0.0
+    counted = incomplete = 0
     per_criterion: dict[str, dict[str, int]] = {}
     for node in nodes.values():
         if not isinstance(node, dict) or node.get("kind") != "experiment":
             continue
+        counted += 1
+        if _node_cost_incomplete(node):
+            incomplete += 1
         cost = node.get("cost")
         if isinstance(cost, dict):
             try:
@@ -4047,6 +4143,15 @@ def _efc_summary(nodes: dict[str, Any]) -> dict[str, Any]:
         "effectiveQuotaHours": round(eff, 4),
         "wastedQuotaHours": round(wasted, 4),
         "wastedFraction": (round(wasted / raw, 4) if raw > 0 else None),
+        "experiments": counted,
+        "nodesWithoutCostData": incomplete,
+        "costDataIncomplete": bool(incomplete),
+        "costNote": (
+            f"{incomplete} of {counted} experiment nodes carry no cost/criteria record, so "
+            "the hours above count only the nodes that do: an unmeasured node is unknown, "
+            "not zero."
+            if incomplete else ""
+        ),
         "perCriterion": per_criterion,
         "note": (
             "per-criterion EFC is reported separately, never merged into one boolean: a run can be "
@@ -4236,12 +4341,16 @@ def replay(tree: dict[str, Any], params: Optional[dict[str, Any]] = None) -> dic
     }
 
 
+def _node_cost_incomplete(node: dict[str, Any]) -> bool:
+    """True when a node carries no cost record or no criteria, so any total understates it."""
+    return not isinstance(node.get("cost"), dict) or not node.get("criteria")
+
+
 def _cost_incomplete(inner: dict[str, Any], observed: set[str]) -> bool:
     """True when any revealed node predates cost/criteria, so beta*understates the truth."""
     nodes = _current(inner).get("nodes") or {}
     for nid in observed:
-        node = nodes.get(nid) or {}
-        if not isinstance(node.get("cost"), dict) or not node.get("criteria"):
+        if _node_cost_incomplete(nodes.get(nid) or {}):
             return True
     return False
 
@@ -4764,6 +4873,10 @@ def undo(competition: str) -> dict[str, Any]:
         tree["deployedPolicy"] = before.get("deployedPolicy")
     elif op == "declare_anchor":
         tree["anchor"] = {**empty_tree()["anchor"], **(before.get("anchor") or {})}
+    elif op == "calibrate":
+        # calibrate journals before/after, so the previous ruler is right here. Without
+        # this branch undo reported undone=calibrate and restored nothing.
+        tree["ruler"] = before.get("ruler") or {}
     elif op == "round_close":
         # restore the tree that was open when the round was closed, and drop the archive again,
         # so undo really does put the document back rather than only rewinding a counter
@@ -4807,8 +4920,13 @@ def undo(competition: str) -> dict[str, Any]:
 
 # ------------------------------------------------------------- plots and review
 
-def analyze(competition: str) -> dict[str, Any]:
+def analyze(competition: str, attach: bool = True) -> dict[str, Any]:
     """Draw the figures this tree has earned, and attach them to their nodes.
+
+    attach=False draws and reports the same figures without writing anything back to
+    the tree. A ledger that mutates the record it reads is not a ledger: report() is a
+    read, and a read that advances the revision invalidates every other agent's
+    readRevision gate for a change it did not make.
 
     Generating a chart is not decoration here. The band plot exists so a delta that sits inside
     the noise is visible as such; the Pareto plot exists so "what should we have tried next" has
@@ -4830,6 +4948,8 @@ def analyze(competition: str) -> dict[str, Any]:
 
     def keep(node_id: str, path: str) -> None:
         nonlocal changed
+        if not attach:
+            return
         node = nodes.get(node_id) or {}
         have = list(node.get("plots") or [])
         if path not in have:
@@ -5017,6 +5137,15 @@ def review(competition: str) -> dict[str, Any]:
     for e in refuted:
         layer = e.get("failureLayer") or "unclassified"
         failures_by_layer.setdefault(layer, []).append(e["id"])
+    # A declaration never carries a source, so "no sources" cannot distinguish an
+    # announcement whose result is already recorded from one that has no result yet.
+    # Say which is which instead of presenting only an aggregate count.
+    settled_parents = {v.get("parent") for v in nodes.values() if is_experiment_result(v)}
+    unsupported_settled = sorted({nid for nid in unsupported
+                                  if is_planned(nodes.get(nid)) and nid in settled_parents})
+    unsupported_unsettled = sorted({nid for nid in unsupported
+                                    if is_planned(nodes.get(nid)) and nid not in settled_parents})
+    unsupported_other = sorted({nid for nid in unsupported if not is_planned(nodes.get(nid))})
 
     return {
         "ok": True,
@@ -5029,6 +5158,16 @@ def review(competition: str) -> dict[str, Any]:
         "failuresByLayer": failures_by_layer,
         "coverage": cov,
         "unsupportedNodes": sorted(set(unsupported)),
+        "unsupportedSettledDeclarations": unsupported_settled,
+        "unsupportedUnsettledDeclarations": unsupported_unsettled,
+        "unsupportedNonDeclarations": unsupported_other,
+        "unsupportedNote": (
+            f"{len(unsupported_settled)} of the {len(set(unsupported))} unsupported node(s) are "
+            "declarations that already have a result child: a declaration is an announcement, "
+            "so it never carries a source and its claim lives in the result node. "
+            f"{len(unsupported_unsettled)} are declarations with no result yet, and "
+            f"{len(unsupported_other)} are not declarations at all."
+        ),
         "linksWithoutQuote": sorted(set(no_quote)),
         "nextQuestions": _next_questions(competition, cov, refuted, research, nodes),
         "note": (
@@ -5064,7 +5203,7 @@ def report(competition: str) -> dict[str, Any]:
     ident = identity(competition)
 
     # --- figures: what the data supports, and what it does not
-    figs = analyze(competition)
+    figs = analyze(competition, attach=False)
     produced = figs.get("produced") or []
     figure_paths = [f.get("path") for f in produced if isinstance(f, dict) and f.get("path")]
     could_not_draw = figs.get("skipped") or []
@@ -5072,6 +5211,7 @@ def report(competition: str) -> dict[str, Any]:
     # --- artifacts and cost, from the kept chain
     release: list[dict[str, Any]] = []
     quota_hours = 0.0
+    kept_without_cost = 0
     for e in rev.get("kept") or []:
         node = nodes.get(e["id"]) or {}
         arts = node.get("artifacts")
@@ -5081,6 +5221,8 @@ def report(competition: str) -> dict[str, Any]:
         qh = cost.get("quotaHours")
         if isinstance(qh, (int, float)):
             quota_hours += float(qh)
+        else:
+            kept_without_cost += 1
         release.append({
             "id": e["id"], "change": e.get("change"),
             "artifacts": list(arts or []),
@@ -5116,6 +5258,9 @@ def report(competition: str) -> dict[str, Any]:
         may_not_claim.append({"kind": "unbacked-claim", "node": nid,
                               "because": "no source and no evidence='local-only'; add one before "
                                         "it appears in a report"})
+    if rev.get("unsupportedNote"):
+        may_not_claim.append({"kind": "unbacked-claim-breakdown", "node": None,
+                              "because": rev["unsupportedNote"]})
     for nid in rev.get("linksWithoutQuote") or []:
         may_not_claim.append({"kind": "no-quote", "node": nid,
                               "because": "the source link carries no sentence that supports the "
@@ -5156,6 +5301,13 @@ def report(competition: str) -> dict[str, Any]:
         "couldNotDraw": could_not_draw,
         "artifacts": release,
         "quotaHours": round(quota_hours, 3),
+        "keptWithoutCost": kept_without_cost,
+        "costDataIncomplete": bool(kept_without_cost),
+        "costNote": (
+            f"{kept_without_cost} of {len(release)} kept nodes carry no cost record, so the "
+            "hours above count only the nodes that do: an unmeasured node is unknown, not zero."
+            if kept_without_cost else ""
+        ),
         "bibliography": sorted(biblio.values(), key=lambda r: str(r.get("title") or "")),
         "unsettled": unsettled,
         "mayNotClaim": may_not_claim,
@@ -5366,10 +5518,15 @@ def _next_questions(competition: str, cov: dict[str, Any], refuted: list[dict[st
     it does not know the domain well enough to say which of these is worth spending quota on.
     """
     out: list[str] = []
-    if cov.get("unsupported"):
+    unsupported_ids = cov.get("unsupportedNodeIds")
+    if not isinstance(unsupported_ids, list):
+        # coverage() reports the count under "unsupported" and the ids separately; an older
+        # shape carried the ids there instead, so read a list from either key.
+        unsupported_ids = cov.get("unsupported") if isinstance(cov.get("unsupported"), list) else []
+    if unsupported_ids:
         out.append(
-            f"{len(cov['unsupported'])} node(s) have no source and no local-only note "
-            f"({', '.join(cov['unsupportedNodeIds'][:6])}): which of these can be justified, and "
+            f"{len(unsupported_ids)} node(s) have no source and no local-only note "
+            f"({', '.join(unsupported_ids[:6])}): which of these can be justified, and "
             "which were just nudges that happened to help?"
         )
     by_layer: dict[str, int] = {}
@@ -5459,6 +5616,31 @@ def status(competition: str) -> dict[str, Any]:
                          if isinstance(n, dict) and n.get("kind") == "research"]),
         "work": len([n for n in nodes.values()
                      if isinstance(n, dict) and n.get("kind") == "work"]),
+        # kept/refuted/research above are NOT a partition: kept counts every node with
+        # verdict=keep, research counts kind=research, so a kept research node is in both.
+        # These say what the three are made of, so a reader cannot read them as one.
+        "keptExperiments": len([n for n in nodes.values()
+                                if isinstance(n, dict) and n.get("kind") == "experiment"
+                                and n.get("verdict") == "keep"]),
+        "keptResearch": len([n for n in nodes.values()
+                             if isinstance(n, dict) and n.get("kind") == "research"
+                             and n.get("verdict") == "keep"]),
+        # "outside the three" means kind is not research AND verdict is neither keep nor
+        # revert: a research node is already inside the research bucket whatever its
+        # verdict, so counting by verdict alone over-counts and the parts stop summing to
+        # the total. The total is computed from the predicate, never summed from the parts.
+        "outsideThree": len([n for n in nodes.values()
+                             if isinstance(n, dict) and n.get("kind") != "research"
+                             and n.get("verdict") not in ("keep", "revert")]),
+        "outsideUnsettled": len([n for n in nodes.values()
+                                 if isinstance(n, dict) and n.get("kind") != "research"
+                                 and n.get("verdict") is None]),
+        "outsideInconclusive": len([n for n in nodes.values()
+                                    if isinstance(n, dict) and n.get("kind") != "research"
+                                    and n.get("verdict") == "inconclusive"]),
+        "outsideSuperseded": len([n for n in nodes.values()
+                                  if isinstance(n, dict) and n.get("kind") != "research"
+                                  and n.get("verdict") == "superseded"]),
         "sound": not problems,
         "integrity": integrity,
         "problems": problems,

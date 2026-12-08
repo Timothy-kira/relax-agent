@@ -102,13 +102,18 @@ Codex 按 [MCP 配置](.mcp.json) 启动 stdio 服务。MiniMax 通过自己的�
 
 ## 安装
 
-从 [Relax Agent 1.39.12](https://github.com/Timothy-kira/relax-agent/releases/tag/v1.39.12)
+从 [Relax Agent 1.39.13](https://github.com/Timothy-kira/relax-agent/releases/tag/v1.39.13)
 下载并解压 `relax-agent` 目录。
 
 - Codex 在终端运行 `codex plugin marketplace add ./relax-agent`，再运行
   `codex plugin add relax-agent@relax-agent-companion`。
 - MiniMax Code 将目录放到 `~/.minimax/plugins/relax-agent`。
 - Antigravity 将目录放到 `~/.gemini/config/plugins/relax-agent`。
+- Claude Code 在终端运行 `claude plugin marketplace add ./relax-agent`，再运行
+  `claude plugin install relax-agent@relax-agent-companion`。
+
+在现有安装位置升级。确认新版已启用后，在宿主的插件管理中移除重复的旧 Relax Agent 或 Kaggle Agent 条目。
+如果 MiniMax Design 已在 Codex 配置插件，保留 `relax-agent@relax-agent-companion`。
 
 安装后重新打开宿主会话。已有账户保存在用户数据目录。
 

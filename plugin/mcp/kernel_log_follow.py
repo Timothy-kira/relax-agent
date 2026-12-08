@@ -70,5 +70,14 @@ class LogFollow:
             active = True
         return self.snapshot.decode("utf-8", errors="ignore"), active
 
+    def renew(self) -> None:
+        """Return the reconnect budget a submission spends while the platform holds it queued.
+
+        The stream endpoint answers 500 for a submission that has not started, so every attempt
+        dies within about a minute and the lifetime budget is gone long before the run prints
+        its first line. The observer renews the budget at the moment the run starts.
+        """
+        self.attempts = 0
+
     def close(self) -> None:
         self.stack.close()

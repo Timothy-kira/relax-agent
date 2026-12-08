@@ -1,6 +1,6 @@
 {
   "name": "relax-agent",
-  "version": "1.39.12",
+  "version": "1.39.13",
   "description": "Relax Agent: cloud experiments, reusable skills, evidence, and distributed collaboration across Kaggle, Colab, GitHub, and Codex.",
   "repository": "https://github.com/Timothy-kira/relax-agent",
   "skills": "./skills/",
